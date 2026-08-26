@@ -1,5 +1,9 @@
 # lookit
 
+<p align="center">
+  <img src="Resources/AppIcon.iconset/icon_256x256.png" alt="lookit" width="128">
+</p>
+
 A macOS menubar app that gives OBS a cursor-following zoom on a screen capture, so a live demo or a screencast can push in on small detail without you ever touching the OBS window.
 
 ## Overview

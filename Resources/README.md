@@ -25,6 +25,14 @@ Drop in replacements at those exact names and rebuild. `iconutil` rejects the
 set if a name or a dimension is wrong, so a mistake fails the build rather than
 shipping a broken icon.
 
-The current art came from an appicon.co pack, generated into an untracked
-`AppIcons/` folder and mapped in here once. That folder is gitignored and is not
-needed to build.
+The art is a camera lens composited into the macOS squircle: an 824/1024 inset
+on each side, a superellipse silhouette rather than a circular-arc rounded rect,
+and the lens filling 0.72 of the squircle. No master source is tracked, so a
+future change starts from new art rather than from these bitmaps.
+
+The same inset is used at every size, which means the 16px slot carries
+proportionally more margin than Apple's own small slots do. It reads fine in
+Finder; if it ever needs to be tighter, the small sizes want their own inset.
+
+`AppIcons/` is a leftover from the previous appicon.co pack. It is gitignored and
+is not needed to build.
