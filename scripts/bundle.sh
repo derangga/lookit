@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Wrap the lookit binary into a real .app.
 #
-# SPM cannot produce a bundle, and lookit needs one: LSUIElement lives in an
+# SPM cannot produce a bundle, and Lookit needs one: LSUIElement lives in an
 # Info.plist, Login Items only accepts apps, and a stable bundle identity is what
 # any future permission grant would attach to.
 #
@@ -20,7 +20,7 @@ swift build -c "$CONFIGURATION" --product lookit
 BIN="$(swift build -c "$CONFIGURATION" --show-bin-path)/lookit"
 [[ -x "$BIN" ]] || { echo "no binary at $BIN" >&2; exit 1; }
 
-APP="lookit.app"
+APP="Lookit.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 
@@ -31,8 +31,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key>              <string>lookit</string>
-    <key>CFBundleDisplayName</key>       <string>lookit</string>
+    <key>CFBundleName</key>              <string>Lookit</string>
+    <key>CFBundleDisplayName</key>       <string>Lookit</string>
     <key>CFBundleExecutable</key>        <string>lookit</string>
     <key>CFBundleIdentifier</key>        <string>dev.lookit.app</string>
     <key>CFBundlePackageType</key>       <string>APPL</string>

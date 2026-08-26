@@ -1,4 +1,4 @@
-# lookit
+# Lookit
 
 A macOS menubar app that gives OBS cursor-following zoom on a screen capture — Screen Studio's feel, driven from outside OBS. Swift, SPM, nix devshell.
 
@@ -113,7 +113,7 @@ core: clamp the visible region to the source (lookit-abc)
 ```bash
 nix develop           # toolchain
 swift build
-./scripts/bundle.sh   # → lookit.app (LSUIElement, menubar-only)
+./scripts/bundle.sh   # → Lookit.app (LSUIElement, menubar-only)
 ```
 
 ## Style

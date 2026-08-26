@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 
 OUT="${TMPDIR:-/tmp}/lookit-hud-verify"
 mkdir -p "$OUT"
-BIN="lookit.app/Contents/MacOS/lookit"
+BIN="Lookit.app/Contents/MacOS/lookit"
 
 [[ -x "$BIN" ]] || ./scripts/bundle.sh >/dev/null
 

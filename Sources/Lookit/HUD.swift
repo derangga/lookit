@@ -140,7 +140,7 @@ public final class HUD {
         gap.setContentHuggingPriority(.init(1), for: .horizontal)
 
         let controls = NSStackView(views: [
-            plainButton("xmark", "Quit lookit", #selector(quitTapped)),
+            plainButton("xmark", "Quit Lookit", #selector(quitTapped)),
             previewButton,
             gap,
             sceneButton,

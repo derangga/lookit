@@ -1,9 +1,9 @@
-# lookit — Design
+# Lookit — Design
 
 Domain vocabulary is in [CONTEXT.md](./CONTEXT.md). Settled decisions are in [docs/adr/](./docs/adr/).
 
 ```
-lookit → Graph → A / E / R
+Lookit → Graph → A / E / R
 │          │      │   │  │
 │          │      │   │  └─ what each node needs        §5
 │          │      │   └──── where the graph breaks      §4

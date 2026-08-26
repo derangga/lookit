@@ -1,7 +1,12 @@
-# lookit
+# Lookit
 
 <p align="center">
-  <img src="Resources/AppIcon.iconset/icon_256x256.png" alt="lookit" width="128">
+  <img src="Resources/AppIcon.iconset/icon_256x256.png" alt="Lookit" width="128">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT">
+  <img src="https://img.shields.io/badge/macOS-15.0%2B-brightgreen.svg" alt="macOS 15.0+">
 </p>
 
 A macOS menubar app that gives OBS a cursor-following zoom on a screen capture, so a live demo or a screencast can push in on small detail without you ever touching the OBS window.
@@ -10,7 +15,7 @@ A macOS menubar app that gives OBS a cursor-following zoom on a screen capture, 
 
 When you record a screencast, the hard part is not the recording, it is the reading. Text that looks fine on your monitor turns into mush once it is scaled down into a video player, so the viewer has to squint at a terminal prompt or a form field they cannot make out. The usual fix is to zoom in afterwards in an editor, which costs you an editing pass for every take.
 
-lookit does the zooming while you record. It sits in the menubar, talks to OBS over the network, and crops one scene item so the part of the screen your cursor is on fills the frame. You press a hotkey to choose how tight the shot is, and lookit keeps the cursor inside the frame from then on by panning the crop smoothly as you move the mouse. When you press the reset hotkey, the shot eases back out and the scene item goes back to exactly the framing you had arranged in OBS.
+Lookit does the zooming while you record. It sits in the menubar, talks to OBS over the network, and crops one scene item so the part of the screen your cursor is on fills the frame. You press a hotkey to choose how tight the shot is, and Lookit keeps the cursor inside the frame from then on by panning the crop smoothly as you move the mouse. When you press the reset hotkey, the shot eases back out and the scene item goes back to exactly the framing you had arranged in OBS.
 
 What it gives you:
 
@@ -20,9 +25,9 @@ What it gives you:
 - **A floating HUD.** A small always-visible panel shows the current zoom level, a live preview of the OBS program scene, and buttons that do the same thing as the hotkeys. It never steals keyboard focus when you click it, so clicking it does not interrupt whatever you are demonstrating, and it is marked as non-capturable so it never shows up in the recording itself.
 - **Scene switching without leaving what you are doing.** The HUD has a scene picker listing every scene in OBS with the live one ticked, so going from your demo scene to a talking-head scene mid-recording does not mean finding the OBS window. Switching from here is the same switch as switching in OBS, restore of the outgoing scene item included.
 - **A HUD you can put away.** One click collapses the preview and leaves just the row of controls, for when you want the panel out of your way but still want to reach the zoom. Collapsing also stops the preview feed, so a put-away HUD asks OBS for nothing at all.
-- **Your OBS layout is never damaged.** Before lookit changes any framing, it writes the original framing of that scene item to a file on disk. If lookit crashes, if you force quit it, or if OBS goes down first, the next launch finds that file and puts your scene item back exactly as it was.
-- **The face cam is never zoomed.** lookit picks what to zoom by looking at the kind of input each scene item uses, so a camera item is skipped permanently. It cannot accidentally crop into your face.
-- **Live config reload.** The settings file is watched while lookit runs, so you can retune the zoom stops, the easing duration, the dead zone or the hotkeys in the middle of a session and see the change take effect immediately. A broken settings file never takes the app down, it keeps the last working settings and shows you a warning about what is wrong.
+- **Your OBS layout is never damaged.** Before Lookit changes any framing, it writes the original framing of that scene item to a file on disk. If Lookit crashes, if you force quit it, or if OBS goes down first, the next launch finds that file and puts your scene item back exactly as it was.
+- **The face cam is never zoomed.** Lookit picks what to zoom by looking at the kind of input each scene item uses, so a camera item is skipped permanently. It cannot accidentally crop into your face.
+- **Live config reload.** The settings file is watched while Lookit runs, so you can retune the zoom stops, the easing duration, the dead zone or the hotkeys in the middle of a session and see the change take effect immediately. A broken settings file never takes the app down, it keeps the last working settings and shows you a warning about what is wrong.
 
 ## Requirements
 
@@ -31,17 +36,17 @@ You need all of the following to run the app:
 | What | Why |
 |---|---|
 | **macOS 13 or newer** | The app links AppKit and Carbon and is built against a recent SDK. It has been developed and verified on macOS 15.7.7. |
-| **OBS Studio 28 or newer** | OBS 28 was the first version to bundle `obs-websocket` version 5, which is the protocol lookit speaks. Development and verification were done against OBS 32.1.1 with `obs-websocket` 5.7.3. |
-| **The OBS WebSocket server turned on** | In OBS, open Tools, then WebSocket Server Settings, and tick Enable WebSocket server. Leave the port at 4455 unless you have a reason to change it. If a password is required, copy it, you will put it into the lookit config file. |
-| **A window or display capture in your scene** | lookit zooms a capture, so the current OBS scene needs at least one. Application capture is the one flavour it cannot zoom, because it is not a single rectangle. If the scene has no capture at all, lookit says so and the hotkeys simply do nothing. |
+| **OBS Studio 28 or newer** | OBS 28 was the first version to bundle `obs-websocket` version 5, which is the protocol Lookit speaks. Development and verification were done against OBS 32.1.1 with `obs-websocket` 5.7.3. |
+| **The OBS WebSocket server turned on** | In OBS, open Tools, then WebSocket Server Settings, and tick Enable WebSocket server. Leave the port at 4455 unless you have a reason to change it. If a password is required, copy it, you will put it into the Lookit config file. |
+| **A window or display capture in your scene** | Lookit zooms a capture, so the current OBS scene needs at least one. Application capture is the one flavour it cannot zoom, because it is not a single rectangle. If the scene has no capture at all, Lookit says so and the hotkeys simply do nothing. |
 
-There is one thing worth calling out because it surprises people: **lookit needs no special macOS permissions.** It does not ask for Screen Recording access and it does not ask for Accessibility access. That is because it never reads the contents of your screen and never watches your keystrokes globally. It only reads the pointer position, asks the window server for the position and size of one window or display, and registers three ordinary system hotkeys. OBS is the program doing the actual capturing, so OBS is the program that holds the Screen Recording permission.
+There is one thing worth calling out because it surprises people: **Lookit needs no special macOS permissions.** It does not ask for Screen Recording access and it does not ask for Accessibility access. That is because it never reads the contents of your screen and never watches your keystrokes globally. It only reads the pointer position, asks the window server for the position and size of one window or display, and registers three ordinary system hotkeys. OBS is the program doing the actual capturing, so OBS is the program that holds the Screen Recording permission.
 
 ### Installing and first run
 
-Build the app as described further down, then open `lookit.app`. It appears as a magnifying glass in the menubar with no Dock icon, because it is a background app.
+Build the app as described further down, then open `Lookit.app`. It appears as a magnifying glass in the menubar with no Dock icon, because it is a background app.
 
-On the first run lookit writes a complete settings file to `~/.config/lookit/config.json` with every option filled in with its default value. The file is written complete on purpose, so that you can discover every setting by reading it rather than by reading documentation. It looks like this:
+On the first run Lookit writes a complete settings file to `~/.config/lookit/config.json` with every option filled in with its default value. The file is written complete on purpose, so that you can discover every setting by reading it rather than by reading documentation. It looks like this:
 
 ```json
 {
@@ -67,7 +72,7 @@ What each setting means:
 - **`panRate`** is how quickly the shot closes the gap once the cursor has left the dead zone, in "fraction of the remaining distance per second" terms. It is what stops the frame being welded to your pointer: at the default of 12 a flick of the mouse is followed by a camera move that catches up over about a fifth of a second, rather than the whole frame snapping sideways with your hand. Lower is heavier and more cinematic, higher is more immediate, and 0 turns the smoothing off entirely so the shot tracks in lock step. Clamped to the range 0 to 60, and the speed does not change with your canvas frame rate.
 - **`keys`** are the three global hotkeys, written as a combination of modifiers and a key joined with plus signs. The defaults are the same combinations macOS uses for its own accessibility zoom, so if you have that feature turned on you will need to change these or turn that feature off.
 - **`obs`** is where to find OBS. Set `password` to whatever the WebSocket Server Settings dialog shows if authentication is required. Fixing a wrong password here and saving the file is enough to reconnect, no restart needed.
-- **`hud`** is where the floating panel sits on screen. You do not edit this by hand, lookit writes it when you drag the panel so that it comes back in the same place next time.
+- **`hud`** is where the floating panel sits on screen. You do not edit this by hand, Lookit writes it when you drag the panel so that it comes back in the same place next time.
 
 You can open this file from the menubar menu with Edit config, and force a reload with Reload config, though the file is watched automatically anyway.
 
@@ -75,7 +80,7 @@ You can open this file from the menubar menu with Edit config, and force a reloa
 
 ### The idea in one paragraph
 
-OBS does not have a zoom feature, but it does have a per scene item transform that includes a crop. Cropping the left, right, top and bottom of a capture and letting OBS scale what is left back up to fill its bounding box is visually identical to zooming in on that region. So lookit does not do any image processing at all. It works out which rectangle of the capture should be visible, converts that rectangle into four crop numbers, and sends those numbers to OBS thirty times a second over a WebSocket connection. OBS does the actual rendering, at full quality, on the GPU, as part of its normal render pass.
+OBS does not have a zoom feature, but it does have a per scene item transform that includes a crop. Cropping the left, right, top and bottom of a capture and letting OBS scale what is left back up to fill its bounding box is visually identical to zooming in on that region. So Lookit does not do any image processing at all. It works out which rectangle of the capture should be visible, converts that rectangle into four crop numbers, and sends those numbers to OBS thirty times a second over a WebSocket connection. OBS does the actual rendering, at full quality, on the GPU, as part of its normal render pass.
 
 ### The pieces
 
@@ -112,11 +117,11 @@ main
   → showHUD
 ```
 
-Reading that from the top: lookit loads its settings, opens the connection to OBS and completes the authentication handshake, and then, before it does anything else at all, it checks whether a journal file is sitting on disk from a previous run. If one is there it means the last run died while a scene item was still cropped, so the very first thing that happens is putting that item back the way it was. Only then does lookit go looking for something to zoom.
+Reading that from the top: Lookit loads its settings, opens the connection to OBS and completes the authentication handshake, and then, before it does anything else at all, it checks whether a journal file is sitting on disk from a previous run. If one is there it means the last run died while a scene item was still cropped, so the very first thing that happens is putting that item back the way it was. Only then does Lookit go looking for something to zoom.
 
-Finding something to zoom means asking OBS which scene is live, listing the items in it, and choosing the one that is a capture. Camera items are excluded by input kind rather than by name, which is why renaming your camera source cannot trick lookit into cropping into your face. If the scene contains more than one capture, lookit does not guess, it puts a small picker in the menubar menu and lets you say which one you meant, then remembers that choice for that scene.
+Finding something to zoom means asking OBS which scene is live, listing the items in it, and choosing the one that is a capture. Camera items are excluded by input kind rather than by name, which is why renaming your camera source cannot trick Lookit into cropping into your face. If the scene contains more than one capture, Lookit does not guess, it puts a small picker in the menubar menu and lets you say which one you meant, then remembers that choice for that scene.
 
-There is one subtlety in that path worth explaining, because it caused a real bug. OBS stores the window it is capturing as a numeric window id, and macOS recycles those numbers. A window that has closed leaves its id behind for the system to hand out to something else, so a stale id does not fail cleanly, it quietly names some other application's window. lookit therefore cross checks: it asks the window server for the size of that window and compares it against the pixel dimensions OBS reports for the source, and it reads the owning application from the window server rather than trusting the value stored in the OBS source settings, because that stored value turns out to be left over from an older capture mode and survives even when you re-pick a completely different window.
+There is one subtlety in that path worth explaining, because it caused a real bug. OBS stores the window it is capturing as a numeric window id, and macOS recycles those numbers. A window that has closed leaves its id behind for the system to hand out to something else, so a stale id does not fail cleanly, it quietly names some other application's window. Lookit therefore cross checks: it asks the window server for the size of that window and compares it against the pixel dimensions OBS reports for the source, and it reads the owning application from the window server rather than trusting the value stored in the OBS source settings, because that stored value turns out to be left over from an older capture mode and survives even when you re-pick a completely different window.
 
 ### The tick loop
 
@@ -139,23 +144,23 @@ Almost every step in that list is pure math with no I/O in it. That is not an ae
 
 Thirty times a second is chosen to match the canvas frame rate. Sending sixty updates a second to a canvas rendering at thirty would double the traffic for no visible improvement. In measurements on this machine a single transform round trip to OBS over the loopback interface took a median of 0.27 milliseconds, with a worst case of 7.41 milliseconds, against a budget of 33 milliseconds per tick, so the network is not the limiting factor here by a wide margin. That worst case is still why sends are coalesced: at most one transform is in flight and at most one waits behind it, and if a newer frame arrives while one is waiting it replaces it rather than queueing. The shot should chase where the cursor is now, never where it was four frames ago.
 
-The loop stops entirely when the shot is back at rest, so an idle lookit is not spinning a timer or sending anything at all.
+The loop stops entirely when the shot is back at rest, so an idle Lookit is not spinning a timer or sending anything at all.
 
 ### Never damaging your layout
 
-This is the part the design takes most seriously, because it is the only thing lookit does that can genuinely cost the user something. OBS saves scene item transforms into your scene collection, so a crop that is left behind is not a temporary glitch, it is a permanent edit to your setup that you would have to undo by hand.
+This is the part the design takes most seriously, because it is the only thing Lookit does that can genuinely cost the user something. OBS saves scene item transforms into your scene collection, so a crop that is left behind is not a temporary glitch, it is a permanent edit to your setup that you would have to undo by hand.
 
-The rule is: **no journal, no zoom.** Before the first crop is applied to a scene item, lookit writes that item's original transform to a file on disk and waits for the write to succeed. If the write fails, lookit refuses to zoom at all and tells you why in the menu. Zooming is never attempted on a best effort basis, having a durable record of how to undo it is a precondition.
+The rule is: **no journal, no zoom.** Before the first crop is applied to a scene item, Lookit writes that item's original transform to a file on disk and waits for the write to succeed. If the write fails, Lookit refuses to zoom at all and tells you why in the menu. Zooming is never attempted on a best effort basis, having a durable record of how to undo it is a precondition.
 
-Two more rules follow from that one. At most one scene item is ever in a modified state at any moment, which is why switching scenes in OBS restores the outgoing item before lookit even looks at the new scene. And clicking Quit in the HUD restores the framing and waits for OBS to confirm before terminating, which it can afford to do because a round trip costs well under a millisecond.
+Two more rules follow from that one. At most one scene item is ever in a modified state at any moment, which is why switching scenes in OBS restores the outgoing item before Lookit even looks at the new scene. And clicking Quit in the HUD restores the framing and waits for OBS to confirm before terminating, which it can afford to do because a round trip costs well under a millisecond.
 
-The journal is not deleted until the restore has been confirmed. If OBS is unreachable at the moment lookit tries to restore, the file stays on disk and the restore happens at the next launch instead.
+The journal is not deleted until the restore has been confirmed. If OBS is unreachable at the moment Lookit tries to restore, the file stays on disk and the restore happens at the next launch instead.
 
 ### How failures are handled
 
 Every place the app can break is classified as exactly one of three things, and each one is handled differently:
 
-- **Retry.** The failure is temporary and will pass. OBS not being started yet gives a connection refused, so lookit retries with a backoff and keeps saying so in the HUD until OBS turns up.
+- **Retry.** The failure is temporary and will pass. OBS not being started yet gives a connection refused, so Lookit retries with a backoff and keeps saying so in the HUD until OBS turns up.
 - **Escape.** The failure is real but recoverable with a fallback. A settings file that does not parse keeps the previous working settings and shows a warning. A scene with no capture in it produces an unresolved state where the hotkeys do nothing rather than an error. A wrong password stops the retry loop instead of hammering OBS forever, because retrying cannot fix a wrong password, and it tells you to correct the file.
 - **Die.** A genuine programming mistake, an invariant that should be impossible to violate. There is exactly one of these in the entire design, and it guards against a zero-sized capture reaching the crop math.
 
@@ -167,11 +172,11 @@ The floating panel has two properties that are not negotiable. It must not take 
 
 The preview inside the HUD is a separate read-only feed from OBS that never writes anything. If it fails, the zoom is completely unaffected, which is the property that matters for a decorative feature attached to a tool that has a promise about not damaging your layout. Collapsing the preview stops that feed rather than merely hiding it, because a picture nobody can see is not worth a round trip twice a second.
 
-The scene picker keeps a cached list of scenes rather than asking OBS when you click it, because a macOS menu opens synchronously and there is no point in the click where a network round trip could be waited on. The list is re-read whenever OBS says a scene was added, removed or reordered, and whenever the live scene changes. Picking a scene sends the switch to OBS and then does nothing else: OBS announces the change back, and lookit reacts to that announcement exactly as it does to a switch you made in OBS yourself, so the outgoing scene item is restored on the same path either way.
+The scene picker keeps a cached list of scenes rather than asking OBS when you click it, because a macOS menu opens synchronously and there is no point in the click where a network round trip could be waited on. The list is re-read whenever OBS says a scene was added, removed or reordered, and whenever the live scene changes. Picking a scene sends the switch to OBS and then does nothing else: OBS announces the change back, and Lookit reacts to that announcement exactly as it does to a switch you made in OBS yourself, so the outgoing scene item is restored on the same path either way.
 
 ## Building from source
 
-lookit is a Swift Package Manager project. There are no third party dependencies to fetch.
+Lookit is a Swift Package Manager project. There are no third party dependencies to fetch.
 
 ### Prerequisites
 
@@ -196,7 +201,7 @@ If that fails or reports an older Swift, install one of:
 Two things worth knowing before you start:
 
 - Swift must be the Apple toolchain, not one from Homebrew or a package manager. This app links AppKit and Carbon, and the Xcode SDK is the only thing that reliably provides those. If a `swift` from somewhere else is first on your `PATH`, the build fails in ways that look unrelated.
-- Swift 6 arrived in Xcode 16, which needs a recent macOS to install. So you may need a newer macOS to *build* lookit than to *run* it — the built app itself is happy on macOS 13.
+- Swift 6 arrived in Xcode 16, which needs a recent macOS to install. So you may need a newer macOS to *build* Lookit than to *run* it — the built app itself is happy on macOS 13.
 
 [Nix](https://nixos.org/) is optional. `nix develop` gives you the same shell the project was built in, which adds `swiftformat` and `jq` for development; it does not provide Swift, for the reason above.
 
@@ -208,8 +213,8 @@ cd lookit
 
 nix develop           # optional, gives you swiftformat and jq
 swift build           # compile
-./scripts/bundle.sh   # produce lookit.app
-open lookit.app       # run it
+./scripts/bundle.sh   # produce Lookit.app
+open Lookit.app       # run it
 ```
 
 `swift build` produces a bare executable, which runs but is not quite the app you want. The bundling script is what wraps it into a real `.app`, and that matters for three reasons: the `LSUIElement` flag that makes it a menubar app with no Dock icon lives in an `Info.plist`, macOS Login Items only accepts application bundles and not loose binaries, and a stable bundle identity is what any future permission grant would attach itself to. The script also compiles the icon set into an `.icns` and applies an ad-hoc code signature, which is not for distribution but does stop macOS from treating every rebuild as a brand new application.
@@ -220,7 +225,7 @@ For a release build, pass the flag through:
 ./scripts/bundle.sh --release
 ```
 
-To have lookit start automatically, add `lookit.app` under System Settings, then General, then Login Items.
+To have Lookit start automatically, add `Lookit.app` under System Settings, then General, then Login Items.
 
 ### Running the checks
 

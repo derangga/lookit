@@ -1,4 +1,4 @@
-# lookit
+# Lookit
 
 A macOS menubar companion for OBS that adds cursor-following zoom to a screen capture, so a live demo or screencast can push in on detail without touching the OBS interface.
 
@@ -15,7 +15,7 @@ One placement of an Input inside one Scene. The same Input placed in two Scenes 
 _Avoid_: Source, layer
 
 **Target**:
-The single Scene item that lookit is currently zooming. Determined by the active Scene, never by the user directly.
+The single Scene item that Lookit is currently zooming. Determined by the active Scene, never by the user directly.
 _Avoid_: Selected source, active source
 
 **Camera item**:
@@ -40,7 +40,7 @@ The portion of the Capture rectangle on screen at the current Zoom level. At 1×
 _Avoid_: Viewport, crop, window
 
 **Pan**:
-Movement of the Visible region across the Capture rectangle at an unchanged Zoom level. lookit owns Pan; the user owns Zoom level.
+Movement of the Visible region across the Capture rectangle at an unchanged Zoom level. Lookit owns Pan; the user owns Zoom level.
 _Avoid_: Scroll, track, follow
 
 **Dead zone**:
@@ -56,7 +56,7 @@ The state of a Target whose Capture rectangle cannot be located, because the win
 ### Safety
 
 **Pristine transform**:
-A Target's framing as the user arranged it in OBS, before lookit altered anything. The state lookit is always obliged to be able to return to.
+A Target's framing as the user arranged it in OBS, before Lookit altered anything. The state Lookit is always obliged to be able to return to.
 _Avoid_: Original, default, saved state
 
 **Dirty**:

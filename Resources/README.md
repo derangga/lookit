@@ -5,7 +5,7 @@
 build, so there is no `.icns` committed and no way for one to drift from the art.
 
 Where it shows: Finder, System Settings > Login Items, the Open dialog. **Not
-the Dock** — lookit is `LSUIElement`. **Not the menubar** either: that image is
+the Dock** — Lookit is `LSUIElement`. **Not the menubar** either: that image is
 an SF Symbol set in `main.swift`, deliberately, because a template image inverts
 with the menubar and a colour icon would not.
 

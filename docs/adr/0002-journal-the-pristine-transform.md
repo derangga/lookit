@@ -1,6 +1,6 @@
 # Reframe the user's live Scene item, and journal its Pristine transform
 
-lookit zooms by altering the user's actual Scene item. OBS persists Scene item transforms to the scene collection, so an ungraceful death — crash, force-quit, OBS exiting first — would leave that item permanently reframed and the user editing it back by hand. Before the first alteration, lookit therefore writes the item's Pristine transform to disk; a clean exit restores and deletes it, and finding that file at launch means the previous run died Dirty and the layout is restored before anything else happens.
+Lookit zooms by altering the user's actual Scene item. OBS persists Scene item transforms to the scene collection, so an ungraceful death — crash, force-quit, OBS exiting first — would leave that item permanently reframed and the user editing it back by hand. Before the first alteration, Lookit therefore writes the item's Pristine transform to disk; a clean exit restores and deletes it, and finding that file at launch means the previous run died Dirty and the layout is restored before anything else happens.
 
 ## Considered options
 

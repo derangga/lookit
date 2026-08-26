@@ -522,7 +522,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func buildStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(
-            systemSymbolName: "plus.magnifyingglass", accessibilityDescription: "lookit"
+            systemSymbolName: "plus.magnifyingglass", accessibilityDescription: "Lookit"
         )
         item.menu = NSMenu()
         statusItem = item
@@ -576,7 +576,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             withTitle: "Reload config", action: #selector(reloadConfig), keyEquivalent: ""
         ).target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit lookit", action: #selector(quit), keyEquivalent: "q").target =
+        menu.addItem(withTitle: "Quit Lookit", action: #selector(quit), keyEquivalent: "q").target =
             self
     }
 

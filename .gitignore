@@ -1,7 +1,7 @@
 .DS_Store
 .build/
 *.xcuserstate
-lookit.app/
+Lookit.app/
 
 # The generated icon pack. Resources/AppIcon.iconset/ is the committed form —
 # see Resources/README.md.
