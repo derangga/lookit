@@ -40,15 +40,16 @@ impl Transform {
     }
 
     /// The rectangle the item occupies on the canvas, used as the bounds so
-    /// cropping reframes the content without moving the item.
+    /// cropping reframes the content without moving the item. A flip is in the
+    /// scale's sign, so never in the size.
     pub fn display_size(&self) -> SourceSize {
         if self.bounds_type == "OBS_BOUNDS_NONE"
             || self.bounds_width <= 0.0
             || self.bounds_height <= 0.0
         {
             SourceSize {
-                width: self.source_width * self.scale_x,
-                height: self.source_height * self.scale_y,
+                width: (self.source_width * self.scale_x).abs(),
+                height: (self.source_height * self.scale_y).abs(),
             }
         } else {
             SourceSize {
@@ -367,6 +368,17 @@ mod tests {
         unbounded.bounds_type = "OBS_BOUNDS_NONE".into();
         unbounded.scale_x = 0.5;
         assert_eq!(unbounded.display_size().width, 1470.0, "source x scale");
+
+        unbounded.scale_x = -0.5;
+        unbounded.scale_y = -1.0;
+        assert_eq!(
+            unbounded.display_size(),
+            SourceSize {
+                width: 1470.0,
+                height: 1912.0
+            },
+            "flipped"
+        );
     }
 
     #[test]
