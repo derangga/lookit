@@ -3,5 +3,7 @@
 
 pub mod capture;
 pub mod config;
+pub mod held;
+pub mod journal;
 pub mod obs;
 pub mod tracker;
