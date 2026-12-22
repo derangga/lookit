@@ -2,4 +2,5 @@
 //! No Rune here (ADR 0003).
 
 pub mod capture;
+pub mod config;
 pub mod tracker;
