@@ -1,6 +1,6 @@
 # Drive OBS via obs-websocket, not a native plugin
 
-Zoom in OBS is a Scene item transform, and the obvious way to animate one is a native C++ OBS filter — GPU-side, frame-accurate, no round-trips. We are instead driving `obs-websocket` from an external Swift app, because the hotkeys, HUD, config and crash journal all have to be a macOS app regardless, and building them plus a C++ filter means maintaining two codebases and pinning against the OBS SDK across major versions.
+Zoom in OBS is a Scene item transform, and the obvious way to animate one is a native C++ OBS filter — GPU-side, frame-accurate, no round-trips. We are instead driving `obs-websocket` from an external app, because the hotkeys, HUD, config and crash journal all have to live in a desktop app regardless, and building them plus a C++ filter means maintaining two codebases and pinning against the OBS SDK across major versions.
 
 ## Consequences
 
