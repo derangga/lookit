@@ -32,6 +32,17 @@ pub struct ObsSettings {
     pub password: String,
 }
 
+impl From<&crate::config::ObsSettings> for ObsSettings {
+    fn from(config: &crate::config::ObsSettings) -> Self {
+        Self {
+            host: config.host.clone(),
+            // Validated already, so the fallback is never taken.
+            port: u16::try_from(config.port).unwrap_or(4455),
+            password: config.password.clone(),
+        }
+    }
+}
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type Reply = oneshot::Sender<Result<Value, ObsError>>;
 
@@ -50,12 +61,14 @@ pub struct ObsClient {
     /// The current connection's queue, `None` unless identified. One per
     /// connection, so a request can never be replayed on a later one.
     link: watch::Receiver<Option<mpsc::UnboundedSender<Request>>>,
+    settings: watch::Sender<ObsSettings>,
     task: JoinHandle<()>,
 }
 
 impl ObsClient {
-    /// Connect, and keep reconnecting until dropped or until an error says
-    /// retrying is pointless. Needs a Tokio runtime.
+    /// Connect, and keep reconnecting until dropped. An error that says
+    /// retrying is pointless parks it until [`Self::reconnect`]. Needs a Tokio
+    /// runtime.
     pub fn start(
         settings: ObsSettings,
     ) -> (
@@ -78,15 +91,24 @@ impl ObsClient {
         let (state, state_rx) =
             watch::channel(Connection::Disconnected(DisconnectReason::NotStarted));
         let (link, link_rx) = watch::channel(None);
-        let task = tokio::spawn(run(settings, limit, events, state, link));
+        let (settings, settings_rx) = watch::channel(settings);
+        let task = tokio::spawn(run(settings_rx, limit, events, state, link));
         (
             Self {
                 link: link_rx,
+                settings,
                 task,
             },
             events_rx,
             state_rx,
         )
+    }
+
+    /// Drop the connection and start over. The events and state channels live
+    /// on, and the one task does both, so the old connection is gone before the
+    /// new one says anything.
+    pub fn reconnect(&self, settings: ObsSettings) {
+        self.settings.send_replace(settings);
     }
 
     /// Send a request and decode its `responseData`.
@@ -129,11 +151,34 @@ fn dropped(detail: &str) -> ObsError {
 }
 
 async fn run(
-    settings: ObsSettings,
+    mut settings: watch::Receiver<ObsSettings>,
     limit: Duration,
     events: mpsc::UnboundedSender<ObsEvent>,
     state: watch::Sender<Connection>,
     link: watch::Sender<Option<mpsc::UnboundedSender<Request>>>,
+) {
+    loop {
+        let current = settings.borrow_and_update().clone();
+        let changed = tokio::select! {
+            changed = settings.changed() => changed,
+            // It returns only when retrying is pointless.
+            () = stay_connected(&current, limit, &events, &state, &link) => {
+                settings.changed().await
+            }
+        };
+        if changed.is_err() {
+            return;
+        }
+        link.send_replace(None);
+    }
+}
+
+async fn stay_connected(
+    settings: &ObsSettings,
+    limit: Duration,
+    events: &mpsc::UnboundedSender<ObsEvent>,
+    state: &watch::Sender<Connection>,
+    link: &watch::Sender<Option<mpsc::UnboundedSender<Request>>>,
 ) {
     let publish = |next: Connection| {
         state.send_if_modified(|current| {
@@ -147,7 +192,7 @@ async fn run(
         publish(Connection::Connecting);
         let (sender, mut requests) = mpsc::unbounded_channel();
         let mut waiters = Waiters::new();
-        let connected = timeout(limit, connect_once(&settings))
+        let connected = timeout(limit, connect_once(settings))
             .await
             .unwrap_or(Err(ObsError::TimedOut));
         let failure = match connected {
@@ -156,7 +201,7 @@ async fn run(
                 // Before the state, so whoever sees Identified can call.
                 link.send_replace(Some(sender));
                 publish(Connection::Identified);
-                pump(&mut socket, &mut requests, &mut waiters, &events, limit).await
+                pump(&mut socket, &mut requests, &mut waiters, events, limit).await
             }
             Err(failure) => failure,
         };
@@ -570,6 +615,13 @@ mod tests {
         server
     }
 
+    /// Fails, rather than hangs, when nothing comes back.
+    async fn reconnected(listener: &TcpListener) -> Server {
+        timeout(TIMEOUT, identify(listener))
+            .await
+            .expect("never reconnected")
+    }
+
     fn answer(id: &Value, data: Value) -> Value {
         json!({ "op": 7, "d": {
             "requestId": id,
@@ -691,10 +743,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_wrong_password_is_put_right_without_a_restart() {
+        let (listener, settings) = listen().await;
+        let wrong = ObsSettings {
+            password: "wrong".into(),
+            ..settings.clone()
+        };
+        let (client, mut events, mut state) = ObsClient::start(wrong);
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut server = accept_async(stream).await.unwrap();
+        let auth = json!({ "salt": SALT, "challenge": CHALLENGE });
+        say(
+            &mut server,
+            json!({ "op": 0, "d": { "rpcVersion": 1, "authentication": auth } }),
+        )
+        .await;
+        assert_ne!(hear(&mut server).await["d"]["authentication"], AUTH);
+        let close = CloseFrame {
+            code: 4009.into(),
+            reason: "Authentication failed.".into(),
+        };
+        server.close(Some(close)).await.unwrap();
+        let failed = Connection::Disconnected(DisconnectReason::AuthFailed);
+        reach(&mut state, failed).await;
+
+        client.reconnect(settings.clone());
+        let mut server = reconnected(&listener).await;
+        reach(&mut state, Connection::Identified).await;
+        say(
+            &mut server,
+            json!({ "op": 5, "d": { "eventType": "SceneListChanged" } }),
+        )
+        .await;
+        assert_eq!(events.recv().await, Some(ObsEvent::SceneListChanged));
+
+        // A live connection is dropped before the new one is made.
+        client.reconnect(settings);
+        closed(&mut server).await;
+        let _again = reconnected(&listener).await;
+        reach(&mut state, Connection::Identified).await;
+    }
+
+    #[tokio::test]
     async fn close_4009_stops_retrying_before_or_after_identified() {
         for identified in [false, true] {
             let (listener, settings) = listen().await;
-            let (_client, mut events, mut state) = ObsClient::start(settings);
+            let (_client, _events, mut state) = ObsClient::start(settings);
             let mut server = if identified {
                 identify(&listener).await
             } else {
@@ -712,9 +806,9 @@ mod tests {
                 Connection::Disconnected(DisconnectReason::AuthFailed),
             )
             .await;
-            // The senders drop only when the task returns.
-            let end = timeout(TIMEOUT, events.recv()).await;
-            assert_eq!(end.expect("still retrying"), None);
+            // Longer than the first backoff.
+            let again = timeout(Duration::from_secs(1), listener.accept()).await;
+            assert!(again.is_err(), "still retrying");
         }
     }
 }

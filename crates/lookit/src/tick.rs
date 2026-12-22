@@ -48,6 +48,25 @@ impl TickLoop {
         })
     }
 
+    /// New tuning and stops, mid-zoom. A shot heading to rest still does, or
+    /// it could never settle.
+    pub fn retune(&mut self, config: &Config, now: Instant) {
+        let resting = config.stops.first().copied().unwrap_or(1.0);
+        let to = if self.to <= self.resting || self.to < resting {
+            resting
+        } else {
+            self.to
+        };
+        let ease = Duration::from_millis(config.ease_ms.max(0) as u64);
+        let restart = to != self.to || ease != self.ease;
+        (self.ease, self.resting) = (ease, resting);
+        (self.dead_zone, self.pan_rate) = (config.dead_zone, config.pan_rate);
+        // From where it is, or a new duration would move the eased value.
+        if restart {
+            self.aim(to, now);
+        }
+    }
+
     /// Eases from where the zoom is, never from the stop it was heading for.
     pub fn aim(&mut self, stop: f64, now: Instant) {
         self.from = self.zoom;
@@ -278,6 +297,31 @@ mod tests {
         assert_eq!(pan(&mut tick, start + Duration::from_secs(1)), seen);
         let (_, seen) = step(center, 1.0 / 480.0);
         assert_eq!(pan(&mut tick, start + Duration::from_secs(1)), seen);
+    }
+
+    #[test]
+    fn a_shot_heading_to_rest_still_settles_on_new_stops() {
+        let config = |stops: &[f64]| Config {
+            ease_ms: 100,
+            stops: stops.to_vec(),
+            ..Config::default()
+        };
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        // A floor that drops and one that rises.
+        for floor in [1.0, 1.8] {
+            let mut tick = TickLoop::new(sample().transform, &config(&[1.5, 3.0]), start).unwrap();
+            tick.aim(3.0, start);
+            tick.step(Pointer::Outside, after(200));
+            tick.aim(1.5, after(200));
+            tick.step(Pointer::Outside, after(250));
+            let reached = tick.zoom();
+            tick.retune(&config(&[floor, 3.0]), after(250));
+            assert_eq!(tick.stop(), floor);
+            tick.step(Pointer::Outside, after(250));
+            assert_eq!(tick.zoom(), reached, "no jump");
+            assert!(tick.step(Pointer::Outside, after(400)).1, "floor {floor}");
+        }
     }
 
     #[test]

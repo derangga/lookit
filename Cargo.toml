@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/lookit-core", "crates/lookit"]
+members = ["crates/lookit-core", "crates/lookit", "crates/lookit-app"]
 
 [workspace.package]
 version = "0.1.0"

@@ -2,6 +2,7 @@
 //! always finishes before anything else starts.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use lookit_core::{Direction, InputName, SceneName, next_stop};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval};
 
-use crate::config::{Config, ConfigWarning};
+use crate::config::{self, Config, ConfigLoad, ConfigWarning, ConfigWatcher, Keys, changes};
 use crate::held::{DirtyScope, Obs};
 use crate::journal::Journal;
 use crate::obs::{Connection, DisconnectReason, ObsEvent};
@@ -27,6 +28,9 @@ pub enum Command {
     Reset,
     /// Which capture to zoom in the current scene, when it has several.
     Choose(InputName),
+    ReloadConfig,
+    /// Give up on a restore that keeps failing, keeping the capture as it is.
+    DiscardSavedLayout,
     Quit,
 }
 
@@ -40,6 +44,10 @@ pub struct Snapshot {
     pub zoom: f64,
     /// One per key.
     pub warnings: Vec<ConfigWarning>,
+    /// The hotkeys in force, for the UI to register.
+    pub keys: Keys,
+    /// Whether [`Command::DiscardSavedLayout`] would be obeyed.
+    pub discardable: bool,
 }
 
 impl Default for Snapshot {
@@ -49,6 +57,8 @@ impl Default for Snapshot {
             target: None,
             zoom: 1.0,
             warnings: Vec::new(),
+            keys: Keys::default(),
+            discardable: false,
         }
     }
 }
@@ -69,6 +79,18 @@ pub fn status(snapshot: &Snapshot) -> Option<String> {
     Some(format!("{}: {}", warning.key, warning.detail))
 }
 
+/// The config and what loading it had to say, or why the file was refused.
+pub fn read_config(path: &Path) -> Result<(Config, Vec<ConfigWarning>), ConfigWarning> {
+    match config::load(path) {
+        ConfigLoad::Loaded(config, warnings) => Ok((config, warnings)),
+        ConfigLoad::Seeded(config) => Ok((config, Vec::new())),
+        ConfigLoad::Rejected(detail) => Err(ConfigWarning {
+            key: "config".into(),
+            detail,
+        }),
+    }
+}
+
 /// What the session needs from outside itself.
 pub struct Parts<O, T> {
     pub obs: Arc<O>,
@@ -77,19 +99,27 @@ pub struct Parts<O, T> {
     pub tracker: T,
     pub journal: Journal,
     pub config: Config,
+    /// What loading `config` had to say.
+    pub warnings: Vec<ConfigWarning>,
+    pub config_path: PathBuf,
+    /// Made before `config` was loaded, so no edit is missed.
+    pub watcher: ConfigWatcher,
 }
 
 struct Session<O: Obs + Requests, T: Tracker> {
     obs: Arc<O>,
     tracker: T,
     config: Config,
+    config_path: PathBuf,
+    /// Apart from the snapshot's own, so a reload never hides an owed restore.
+    config_warnings: Vec<ConfigWarning>,
     scope: DirtyScope<O>,
     /// `Some` while ticking. The scope can stay dirty without it, after a
     /// restore that failed.
     zooming: Option<(TickLoop, T::Bound)>,
     ticks: Interval,
     preferred: HashMap<SceneName, InputName>,
-    /// `zoom` is filled in on publish.
+    /// What is not derived from the rest: see `view`.
     snapshot: Snapshot,
 }
 
@@ -107,6 +137,9 @@ pub async fn run<O: Obs + Requests, T: Tracker>(
         tracker,
         journal,
         config,
+        warnings,
+        config_path,
+        mut watcher,
     } = parts;
     // It may be identified already.
     connection.mark_changed();
@@ -117,11 +150,16 @@ pub async fn run<O: Obs + Requests, T: Tracker>(
         obs,
         tracker,
         config,
+        config_path,
+        config_warnings: warnings,
         zooming: None,
         ticks,
         preferred: HashMap::new(),
         snapshot: Snapshot::default(),
     };
+
+    // Even if nothing differs from the default, the UI has keys to register.
+    snapshots.send_replace(session.view());
 
     // Every release and acquire is awaited inside an arm's body, where select!
     // cannot cancel it. A closed channel only disables its own arm.
@@ -137,11 +175,14 @@ pub async fn run<O: Obs + Requests, T: Tracker>(
                     session.identified().await;
                 }
             }
+            () = watcher.changed() => session.reload().await,
             command = commands.recv() => match command {
                 Some(Command::ZoomIn) => session.zoom(Some(Direction::In)).await,
                 Some(Command::ZoomOut) => session.zoom(Some(Direction::Out)).await,
                 Some(Command::Reset) => session.zoom(None).await,
                 Some(Command::Choose(input)) => session.choose(input).await,
+                Some(Command::ReloadConfig) => session.reload().await,
+                Some(Command::DiscardSavedLayout) => session.discard().await,
                 Some(Command::Quit) | None => break,
             },
             Some(event) = events.recv() => {
@@ -168,7 +209,7 @@ impl<O: Obs + Requests, T: Tracker> Session<O, T> {
     async fn identified(&mut self) {
         match self.scope.restore_leftover().await {
             Err(error) => self.warn("restore", error.message()),
-            Ok(()) if self.zooming.is_none() => self.unwarn("restore"),
+            Ok(()) if self.zooming.is_none() => self.restored(),
             Ok(()) => {}
         }
         self.reconcile().await;
@@ -278,6 +319,52 @@ impl<O: Obs + Requests, T: Tracker> Session<O, T> {
         let _ = self.resolve().await;
     }
 
+    /// A refused file leaves the last good config in force.
+    async fn reload(&mut self) {
+        let (config, warnings) = match read_config(&self.config_path) {
+            Ok(read) => read,
+            Err(refused) => {
+                self.config_warnings = vec![refused];
+                return;
+            }
+        };
+        self.config_warnings = warnings;
+        let delta = changes(&self.config, &config);
+        // On the old connection, while it is still there.
+        if delta.obs {
+            self.release().await;
+        }
+        self.config = config;
+        if (delta.stops || delta.tuning)
+            && let Some((tick, _)) = &mut self.zooming
+        {
+            tick.retune(&self.config, Instant::now());
+        }
+        if delta.obs {
+            self.obs.reconnect((&self.config.obs).into());
+        }
+    }
+
+    fn discardable(&self) -> bool {
+        self.snapshot.connection.is_usable()
+            && self.zooming.is_none()
+            && self.snapshot.warnings.iter().any(|w| w.key == "restore")
+    }
+
+    async fn discard(&mut self) {
+        // The menu that offered it may be stale.
+        if !self.discardable() {
+            return;
+        }
+        match self.scope.discard().await {
+            Err(error) => self.warn("restore", error.message()),
+            Ok(()) => {
+                self.restored();
+                self.reconcile().await;
+            }
+        }
+    }
+
     async fn tick(&mut self) {
         let Some((tick, bound)) = &mut self.zooming else {
             return;
@@ -304,9 +391,15 @@ impl<O: Obs + Requests, T: Tracker> Session<O, T> {
         let owed = self.scope.pristine().is_some();
         match self.scope.release().await {
             Err(error) => self.warn("restore", error.message()),
-            Ok(()) if owed => self.unwarn("restore"),
+            Ok(()) if owed => self.restored(),
             Ok(()) => {}
         }
+    }
+
+    /// Nothing is owed, so nothing is left to say about it.
+    fn restored(&mut self) {
+        self.unwarn("restore");
+        self.unwarn("journal");
     }
 
     fn warn(&mut self, key: &str, detail: String) {
@@ -324,12 +417,20 @@ impl<O: Obs + Requests, T: Tracker> Session<O, T> {
         self.snapshot.warnings.retain(|warning| warning.key != key);
     }
 
-    fn publish(&self, snapshots: &watch::Sender<Snapshot>) {
-        let mut next = self.snapshot.clone();
-        next.zoom = self
+    fn view(&self) -> Snapshot {
+        let mut view = self.snapshot.clone();
+        view.zoom = self
             .zooming
             .as_ref()
             .map_or(self.resting(), |(tick, _)| tick.stop());
+        view.warnings.extend_from_slice(&self.config_warnings);
+        view.keys = self.config.keys.clone();
+        view.discardable = self.discardable();
+        view
+    }
+
+    fn publish(&self, snapshots: &watch::Sender<Snapshot>) {
+        let next = self.view();
         snapshots.send_if_modified(|last| {
             let changed = *last != next;
             if changed {
@@ -412,6 +513,9 @@ mod tests {
             tracker: rig.clone(),
             journal: dir.journal(),
             config: config(),
+            warnings: Vec::new(),
+            config_path: config_path(dir),
+            watcher: ConfigWatcher::new(config_path(dir)),
         };
         let ui = Ui {
             commands,
@@ -420,6 +524,239 @@ mod tests {
             snapshots,
         };
         (run(parts, command_rx, snapshot_tx), ui)
+    }
+
+    fn config_path(dir: &TempDir) -> PathBuf {
+        dir.0.join("config.json")
+    }
+
+    /// Write the file the way the user would, and have it read now.
+    async fn edit(ui: &Ui, dir: &TempDir, change: impl FnOnce(&mut Config)) {
+        let mut edited = config();
+        change(&mut edited);
+        config::save(&config_path(dir), &edited).unwrap();
+        ui.send(Command::ReloadConfig).await;
+    }
+
+    fn warned(snapshot: &Snapshot) -> Vec<&str> {
+        snapshot.warnings.iter().map(|w| w.key.as_str()).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_edit_is_noticed_and_new_hotkeys_show_in_the_snapshot() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-keys"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            wait(5).await;
+            assert_eq!(ui.snapshot().keys, Keys::default());
+            let mut edited = config();
+            edited.keys.zoom_in = "ctrl+z".into();
+            config::save(&config_path(&dir), &edited).unwrap();
+            wait(1100).await;
+            assert_eq!(ui.snapshot().keys.zoom_in, "ctrl+z");
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unchanged_or_refused_reload_keeps_the_zoom_and_the_last_good_config() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-reload"));
+        let (running, mut ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            edit(&ui, &dir, |_| {}).await;
+            ui.send(Command::ZoomIn).await;
+            wait(1100).await;
+            rig.state().log.clear();
+            ui.snapshots.borrow_and_update();
+
+            edit(&ui, &dir, |_| {}).await;
+            assert!(!ui.snapshots.has_changed().unwrap());
+            assert!(rig.state().log.is_empty());
+
+            fs::write(config_path(&dir), "{ not json").unwrap();
+            ui.send(Command::ReloadConfig).await;
+            assert_eq!(warned(&ui.snapshot()), ["config"]);
+            assert_eq!(ui.snapshot().zoom, 2.0);
+            assert!(rig.state().log.is_empty());
+            ui.send(Command::ZoomIn).await;
+            assert_eq!(ui.snapshot().zoom, 3.0, "the last good stops");
+
+            edit(&ui, &dir, |c| c.ease_ms = 99_999).await;
+            assert_eq!(warned(&ui.snapshot()), ["easeMs"]);
+            edit(&ui, &dir, |_| {}).await;
+            assert_eq!(warned(&ui.snapshot()), [""; 0]);
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn new_obs_settings_restore_before_reconnecting() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-obs"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            ui.send(Command::ZoomIn).await;
+            wait(100).await;
+            rig.state().log.clear();
+            edit(&ui, &dir, |c| c.obs.port = 4456).await;
+
+            let log = rig.state().log.clone();
+            assert_eq!(log[0].0, "SetSceneItemTransform");
+            assert_eq!(
+                log[1],
+                (
+                    "Reconnect".into(),
+                    serde_json::json!({ "host": "127.0.0.1", "port": 4456 })
+                )
+            );
+            assert_eq!(rig.transform(BROWSER), pristine());
+            assert_eq!(ui.snapshot().zoom, 1.0);
+            assert!(!dir.path().exists());
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_release_that_fails_before_reconnecting_is_retried_after() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-obs-owed"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            ui.send(Command::ZoomIn).await;
+            wait(100).await;
+            rig.state().refuse_writes = true;
+            edit(&ui, &dir, |c| c.obs.port = 4456).await;
+            assert_eq!(warned(&ui.snapshot()), ["restore"]);
+            assert!(rig.state().log.iter().any(|entry| entry.0 == "Reconnect"));
+            assert!(dir.path().exists());
+
+            // A reload replaces only its own warnings.
+            edit(&ui, &dir, |c| c.ease_ms = 99_999).await;
+            assert_eq!(warned(&ui.snapshot()), ["restore", "easeMs"]);
+
+            rig.state().refuse_writes = false;
+            ui.reconnect().await;
+            assert_eq!(rig.transform(BROWSER), pristine());
+            assert_eq!(warned(&ui.snapshot()), ["easeMs"]);
+            assert!(!dir.path().exists());
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discard_is_refused_unless_offered() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-discard-held"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            ui.send(Command::ZoomIn).await;
+            wait(400).await;
+            assert!(!ui.snapshot().discardable);
+            ui.send(Command::DiscardSavedLayout).await;
+            assert!(dir.path().exists(), "held");
+            assert_eq!(ui.snapshot().zoom, 2.0);
+
+            // Owed, but zoomed again: still refused.
+            rig.state().refuse_writes = true;
+            ui.send(Command::Reset).await;
+            wait(400).await;
+            assert!(ui.snapshot().discardable);
+            ui.send(Command::ZoomIn).await;
+            assert!(!ui.snapshot().discardable);
+            ui.send(Command::DiscardSavedLayout).await;
+            assert!(dir.path().exists(), "held again");
+
+            // Owed, but not connected.
+            ui.send(Command::Reset).await;
+            wait(400).await;
+            let lost = Connection::Disconnected(DisconnectReason::Refused);
+            ui.connection.send_replace(lost);
+            wait(5).await;
+            assert!(!ui.snapshot().discardable);
+            ui.send(Command::DiscardSavedLayout).await;
+            assert!(dir.path().exists(), "disconnected");
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discard_does_nothing_when_no_restore_has_failed() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-discard-unasked"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            wait(5).await;
+            // Left behind without this session having tried it.
+            leftover(&dir, pristine());
+            assert!(!ui.snapshot().discardable);
+            ui.send(Command::DiscardSavedLayout).await;
+            assert!(dir.path().exists());
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discard_unblocks_zoom_after_a_failed_restore_or_a_corrupt_journal() {
+        for corrupt in [false, true] {
+            let (rig, dir) = (Rig::new(), TempDir::new("session-discard"));
+            if corrupt {
+                fs::write(dir.path(), "not JSON").unwrap();
+            } else {
+                // Another scene's item, which OBS will not take back.
+                leftover(&dir, pristine());
+                rig.state().refuse_writes = true;
+                rig.state().program = TERMINAL.into();
+            }
+            let (running, ui) = session(&rig, &dir);
+            tokio::join!(running, async {
+                wait(5).await;
+                rig.state().refuse_writes = false;
+                if corrupt {
+                    ui.send(Command::ZoomIn).await;
+                    assert_eq!(ui.snapshot().zoom, 1.0, "blocked");
+                }
+                assert!(ui.snapshot().discardable);
+                rig.state().log.clear();
+
+                ui.send(Command::DiscardSavedLayout).await;
+                assert!(rig.writes().is_empty(), "the capture is left as it is");
+                assert!(!dir.path().exists() && !ui.snapshot().discardable);
+                assert_eq!(warned(&ui.snapshot()), [""; 0]);
+                ui.send(Command::ZoomIn).await;
+                assert_eq!(ui.snapshot().zoom, 2.0);
+                drop(ui);
+            });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn new_tuning_mid_ease_does_not_jump() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-tuning"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            ui.send(Command::ZoomIn).await;
+            wait(150).await;
+            let reached = *levels(&rig).last().unwrap();
+            rig.state().log.clear();
+
+            edit(&ui, &dir, |c| c.ease_ms = 1000).await;
+            wait(100).await;
+            let after = levels(&rig);
+            assert!(
+                after
+                    .iter()
+                    .all(|zoom| *zoom >= reached - 0.01 && *zoom < reached + 0.1),
+                "{after:?} from {reached}"
+            );
+            let reread = rig
+                .state()
+                .log
+                .iter()
+                .any(|entry| entry.0 != "SetSceneItemTransform");
+            assert!(!reread, "the pristine is not read again");
+            wait(1000).await;
+            assert!((levels(&rig).last().unwrap() - 2.0).abs() < 0.01);
+            ui.send(Command::Reset).await;
+            wait(1100).await;
+            assert_eq!(rig.transform(BROWSER), pristine());
+            drop(ui);
+        });
     }
 
     /// The zoom level a frame's horizontal crop amounts to.
@@ -481,7 +818,7 @@ mod tests {
             connection: Connection::Connecting,
             target: Some(Err(UnresolvedReason::NotConnected)),
             warnings: warnings.clone(),
-            zoom: 1.0,
+            ..Snapshot::default()
         };
         assert_eq!(status(&connecting).unwrap(), "Connecting to OBS…");
 
@@ -762,8 +1099,112 @@ mod tests {
             ui.reconnect().await;
             assert_eq!(rig.writes().last().unwrap().2, pristine());
             assert!(!dir.path().exists());
-            ui.send(Command::ZoomIn).await;
             assert_eq!(ui.snapshot().warnings, []);
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restore_by_release_clears_the_refusal_too() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-unrefused"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            ui.send(Command::ZoomIn).await;
+            wait(100).await;
+            rig.state().refuse_writes = true;
+            ui.switch(&rig, TERMINAL).await;
+            ui.send(Command::ZoomIn).await;
+            assert_eq!(warned(&ui.snapshot()), ["restore", "journal"]);
+
+            rig.state().refuse_writes = false;
+            ui.send(Command::Reset).await;
+            assert_eq!(warned(&ui.snapshot()), [""; 0]);
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stops_change_mid_zoom_reaches_the_live_loop() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-stops"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            ui.send(Command::ZoomIn).await;
+            wait(400).await;
+            ui.send(Command::Reset).await;
+            wait(100).await;
+            edit(&ui, &dir, |c| c.stops = vec![1.5, 3.0]).await;
+            assert_eq!(ui.snapshot().zoom, 1.5, "heading to the new rest");
+            wait(400).await;
+            assert!(!dir.path().exists(), "and it settles there");
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_good_reload_keeps_an_owed_restore() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-owed-reload"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            ui.send(Command::ZoomIn).await;
+            wait(400).await;
+            rig.state().refuse_writes = true;
+            ui.send(Command::Reset).await;
+            wait(400).await;
+            edit(&ui, &dir, |c| c.ease_ms = 200).await;
+            assert_eq!(warned(&ui.snapshot()), ["restore"]);
+            assert!(ui.snapshot().discardable);
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deleted_config_is_seeded_with_the_defaults_again() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-reseed"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            edit(&ui, &dir, |c| c.keys.reset = "ctrl+r".into()).await;
+            fs::remove_file(config_path(&dir)).unwrap();
+            ui.send(Command::ReloadConfig).await;
+            assert!(config_path(&dir).exists());
+            assert_eq!(ui.snapshot().keys, Keys::default());
+            ui.send(Command::ZoomIn).await;
+            assert_eq!(ui.snapshot().zoom, 1.5, "the default stops");
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_release_with_nothing_adopted_keeps_an_unreadable_journal_reported() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-unreadable"));
+        fs::write(dir.path(), "not JSON").unwrap();
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            wait(5).await;
+            for command in [Command::Reset, Command::ZoomOut] {
+                ui.send(command).await;
+                assert_eq!(warned(&ui.snapshot()), ["restore"]);
+                assert!(ui.snapshot().discardable);
+            }
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reconnect_while_zoomed_again_keeps_the_owed_restore() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-owed-held"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            ui.send(Command::ZoomIn).await;
+            wait(400).await;
+            rig.state().refuse_writes = true;
+            ui.send(Command::Reset).await;
+            wait(400).await;
+            rig.state().refuse_writes = false;
+
+            ui.send(Command::ZoomIn).await;
+            ui.reconnect().await;
+            assert_eq!(ui.snapshot().zoom, 2.0, "held");
+            assert_eq!(warned(&ui.snapshot()), ["restore"]);
             drop(ui);
         });
     }

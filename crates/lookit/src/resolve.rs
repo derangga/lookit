@@ -10,17 +10,21 @@ use crate::capture::{CaptureSource, capture_source};
 use crate::journal::Pristine;
 use crate::obs::{
     CurrentSceneResponse, DisconnectReason, InputRequest, InputSettingsResponse, NoBody, ObsClient,
-    ObsError, SceneItemListResponse, SceneItemRequest, SceneItemTransformResponse, SceneRequest,
+    ObsError, ObsSettings, SceneItemListResponse, SceneItemRequest, SceneItemTransformResponse,
+    SceneRequest,
 };
 use crate::tracker::{TargetError, Tracker};
 
-/// Any request with a response. A trait so tests can answer with JSON.
+/// What the session asks of the connection. A trait so tests can answer with
+/// JSON.
 pub trait Requests {
     fn call<D: DeserializeOwned>(
         &self,
         request_type: &str,
         body: impl Serialize,
     ) -> impl Future<Output = Result<D, ObsError>>;
+
+    fn reconnect(&self, settings: ObsSettings);
 }
 
 impl Requests for ObsClient {
@@ -30,6 +34,10 @@ impl Requests for ObsClient {
         body: impl Serialize,
     ) -> Result<D, ObsError> {
         ObsClient::call(self, request_type, body).await
+    }
+
+    fn reconnect(&self, settings: ObsSettings) {
+        ObsClient::reconnect(self, settings);
     }
 }
 
@@ -290,6 +298,11 @@ pub(crate) mod tests {
     }
 
     impl Requests for Rig {
+        fn reconnect(&self, settings: ObsSettings) {
+            let body = serde_json::json!({ "host": settings.host, "port": settings.port });
+            self.state().log.push(("Reconnect".into(), body));
+        }
+
         async fn call<D: DeserializeOwned>(
             &self,
             request_type: &str,

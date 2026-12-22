@@ -1,0 +1,233 @@
+//! The menubar app. Rune's thread only draws Snapshots and sends Commands; the
+//! session owns everything else, on its own thread.
+
+mod hotkeys;
+mod icon;
+mod menu;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use lookit::config::{self, ConfigWatcher};
+use lookit::journal::Journal;
+use lookit::obs::ObsClient;
+use lookit::session::{self, Command, Parts, Snapshot, read_config};
+use rune::{App, AppHandle, AppSpec, ShortcutId, Tray, TrayEvent, TrayItem, TraySpec, el};
+use tokio::sync::{mpsc, watch};
+
+#[derive(Default)]
+struct State {
+    tray: Option<Tray>,
+    menu: Vec<TrayItem>,
+    hotkeys: hotkeys::Installed,
+    shortcuts: Vec<ShortcutId>,
+    /// The last Snapshot drawn.
+    drawn: Snapshot,
+}
+
+/// The session ending, by return or by panic, ends the app.
+struct QuitOnDrop(AppHandle<State>);
+
+impl Drop for QuitOnDrop {
+    fn drop(&mut self) {
+        self.0.quit();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    let Some(dir) = config::default_dir() else {
+        eprintln!("lookit: no home directory");
+        std::process::exit(1);
+    };
+    let app = App::new(AppSpec::new(
+        "Lookit",
+        (100.0, 100.0),
+        State::default,
+        |_, _| el(),
+    ))
+    .windowless()
+    .accessory()
+    // The config and the Swift app take "shift+a".
+    .allow_unmodified_shortcuts();
+    let handle = app.handle();
+    let (commands, command_rx) = mpsc::unbounded_channel();
+
+    // Queued first, so it runs before any Snapshot is drawn.
+    let (quitter, sender) = (handle.clone(), commands.clone());
+    let file = dir.join("config.json");
+    handle.update(move |state, _| show_tray(state, quitter, sender, file));
+
+    std::thread::spawn(move || run_session(&dir, handle, commands, command_rx));
+    // On macOS this does not return: Rune ends the process.
+    app.run();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("only macOS has a tracker so far");
+}
+
+fn show_tray(
+    state: &mut State,
+    handle: AppHandle<State>,
+    commands: mpsc::UnboundedSender<Command>,
+    config: PathBuf,
+) {
+    state.menu = menu::menu_items(&Snapshot::default(), &[]);
+    let spec = TraySpec::new("dev.lookit.app", "Lookit", icon::icon())
+        .tooltip("Lookit")
+        .menu(state.menu.clone())
+        .menu_on_primary_click(true);
+    // Runs on the main thread, so it only hands work on.
+    let tray = Tray::new(spec, move |event| match event {
+        TrayEvent::Menu(id) if id == menu::EDIT => edit(config.clone()),
+        TrayEvent::Menu(id) => {
+            if let Some(command) = menu::command(&id) {
+                // "Reload config" also retries a refused hotkey, which no
+                // change to the file would.
+                if command == Command::ReloadConfig {
+                    let (registrar, sender) = (handle.clone(), commands.clone());
+                    handle.update_if(move |state, _| {
+                        sync(state, true, registrar, sender);
+                        false
+                    });
+                }
+                let quitting = command == Command::Quit;
+                // With no session left to restore anything, just leave.
+                if commands.send(command).is_err() && quitting {
+                    handle.quit();
+                }
+            }
+        }
+        TrayEvent::HostChanged(false) => eprintln!("lookit: no tray host, hotkeys still work"),
+        _ => {}
+    });
+    match tray {
+        Ok(tray) => {
+            if tray.host_shown() == Some(false) {
+                eprintln!("lookit: no tray host, hotkeys still work");
+            }
+            state.tray = Some(tray);
+        }
+        Err(error) => eprintln!("lookit: no tray, hotkeys still work: {error}"),
+    }
+}
+
+fn edit(config: PathBuf) {
+    std::thread::spawn(move || {
+        // Waited for, so no zombie is left behind.
+        if let Err(error) = std::process::Command::new("open").arg(config).status() {
+            eprintln!("lookit: could not open the config: {error}");
+        }
+    });
+}
+
+fn run_session(
+    dir: &Path,
+    handle: AppHandle<State>,
+    commands: mpsc::UnboundedSender<Command>,
+    command_rx: mpsc::UnboundedReceiver<Command>,
+) {
+    let _quit = QuitOnDrop(handle.clone());
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return eprintln!("lookit: could not start: {error}"),
+    };
+    runtime.block_on(async {
+        let config_path = dir.join("config.json");
+        // Before the load, so no edit is missed.
+        let watcher = ConfigWatcher::new(config_path.clone());
+        let (config, warnings) =
+            read_config(&config_path).unwrap_or_else(|refused| (Default::default(), vec![refused]));
+        let (obs, events, connection) = ObsClient::start((&config.obs).into());
+        let parts = Parts {
+            obs: Arc::new(obs),
+            events,
+            connection,
+            tracker: lookit::tracker::macos::MacTracker,
+            journal: Journal::new(dir.join("restore.json")),
+            config,
+            warnings,
+            config_path,
+            watcher,
+        };
+        let (snapshot_tx, mut snapshots) = watch::channel(Snapshot::default());
+        let forward = async {
+            while snapshots.changed().await.is_ok() {
+                let snapshot = snapshots.borrow_and_update().clone();
+                let (registrar, sender) = (handle.clone(), commands.clone());
+                handle.update_if(move |state, _| {
+                    draw(state, snapshot, registrar, sender);
+                    // There is no view to redraw.
+                    false
+                });
+            }
+        };
+        // `forward` ends once the session drops its sender.
+        tokio::join!(session::run(parts, command_rx, snapshot_tx), forward);
+    });
+}
+
+fn draw(
+    state: &mut State,
+    snapshot: Snapshot,
+    handle: AppHandle<State>,
+    commands: mpsc::UnboundedSender<Command>,
+) {
+    log(&state.drawn, &snapshot);
+    state.drawn = snapshot;
+    sync(state, false, handle, commands);
+}
+
+/// Bring the hotkeys and the menu in line with the last Snapshot.
+fn sync(
+    state: &mut State,
+    retry: bool,
+    handle: AppHandle<State>,
+    commands: mpsc::UnboundedSender<Command>,
+) {
+    let mut registrar = hotkeys::Live {
+        handle,
+        commands,
+        registered: &mut state.shortcuts,
+    };
+    let before = state.hotkeys.warnings.clone();
+    state
+        .hotkeys
+        .update(&state.drawn.keys, retry, &mut registrar);
+    for warning in &state.hotkeys.warnings {
+        if !before.contains(warning) {
+            eprintln!("lookit: ⚠ {}: {}", warning.key, warning.detail);
+        }
+    }
+    let menu = menu::menu_items(&state.drawn, &state.hotkeys.warnings);
+    if menu != state.menu {
+        if let Some(tray) = &state.tray {
+            tray.set_menu(menu.clone());
+        }
+        state.menu = menu;
+    }
+}
+
+/// One line per change.
+fn log(last: &Snapshot, next: &Snapshot) {
+    if last.connection != next.connection {
+        eprintln!("lookit: {}", next.connection.message());
+    }
+    if last.target != next.target {
+        match &next.target {
+            Some(Ok(name)) => eprintln!("lookit: target {}", name.0),
+            Some(Err(reason)) => eprintln!("lookit: no target, {}", reason.message()),
+            None => {}
+        }
+    }
+    for warning in &next.warnings {
+        if !last.warnings.contains(warning) {
+            eprintln!("lookit: ⚠ {}: {}", warning.key, warning.detail);
+        }
+    }
+}

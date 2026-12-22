@@ -228,6 +228,21 @@ impl<O: Obs> DirtyScope<O> {
         self.release().await
     }
 
+    /// Forget what is owed and leave OBS as it is, losing the only record of
+    /// that layout. Does nothing while held.
+    pub async fn discard(&mut self) -> Result<(), JournalError> {
+        if matches!(self.state, State::Held(_)) {
+            return Ok(());
+        }
+        if let Some(task) = &mut self.draining {
+            let _ = task.await;
+            self.draining = None;
+        }
+        self.journal.delete()?;
+        self.state = State::Clean;
+        Ok(())
+    }
+
     /// Safe to call when clean, and again after a failure.
     pub async fn release(&mut self) -> Result<(), RestoreError> {
         // Dirty before the first await: dropping this future must not read as clean.
@@ -585,6 +600,30 @@ mod tests {
                 assert!(!dir.path().exists());
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discard_forgets_only_what_is_not_held_and_lets_no_frame_follow() {
+        let dir = TempDir::new("discard");
+        let obs = Fake::new(&dir, 50);
+        let mut scope = DirtyScope::new(dir.journal(), obs.clone());
+        scope.acquire(sample()).unwrap();
+        assert_eq!(scope.discard().await, Ok(()));
+        assert!(dir.path().exists() && scope.frames().is_some(), "held");
+
+        scope.frames().unwrap().post(crop(1.0));
+        wait(1).await;
+        scope.frames().unwrap().post(crop(2.0));
+        // Dropped mid-drain, so a frame is still waiting.
+        let limit = Duration::from_millis(30);
+        assert!(timeout(limit, scope.release()).await.is_err());
+
+        assert_eq!(scope.discard().await, Ok(()));
+        assert!(scope.pristine().is_none() && !dir.path().exists());
+        let sent = obs.sent();
+        settle().await;
+        assert_eq!(obs.sent(), sent, "nothing lands after it");
+        assert_eq!(sent, [1.0, 2.0], "and nothing is restored");
     }
 
     #[tokio::test(start_paused = true)]

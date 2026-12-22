@@ -3,10 +3,10 @@
 use std::io::{self, BufRead as _};
 use std::sync::Arc;
 
-use lookit::config::{self, ConfigLoad};
+use lookit::config::{self, ConfigWatcher};
 use lookit::journal::Journal;
-use lookit::obs::{ObsClient, ObsSettings};
-use lookit::session::{self, Command, Parts, Snapshot, status};
+use lookit::obs::ObsClient;
+use lookit::session::{self, Command, Parts, Snapshot, read_config, status};
 use lookit_core::InputName;
 use tokio::sync::{mpsc, watch};
 
@@ -15,18 +15,6 @@ const HELP: &str = "+ zoom in, - zoom out, 0 reset, c <name> chooses a capture, 
 #[cfg(target_os = "macos")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = config::default_dir().ok_or("no home directory")?;
-    let (config, warnings) = match config::load(&dir.join("config.json")) {
-        ConfigLoad::Loaded(config, warnings) => (config, warnings),
-        ConfigLoad::Seeded(config) => (config, Vec::new()),
-        ConfigLoad::Rejected(reason) => {
-            eprintln!("config: {reason}; using the defaults");
-            Default::default()
-        }
-    };
-    for warning in warnings {
-        eprintln!("{}: {}", warning.key, warning.detail);
-    }
-
     let (commands, command_rx) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
         // End of input drops the sender, which quits.
@@ -57,11 +45,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let (obs, events, connection) = ObsClient::start(ObsSettings {
-            host: config.obs.host.clone(),
-            port: u16::try_from(config.obs.port)?,
-            password: config.obs.password.clone(),
-        });
+        let config_path = dir.join("config.json");
+        let watcher = ConfigWatcher::new(config_path.clone());
+        let (config, warnings) =
+            read_config(&config_path).unwrap_or_else(|refused| (Default::default(), vec![refused]));
+        for warning in &warnings {
+            eprintln!("{}: {}", warning.key, warning.detail);
+        }
+        let (obs, events, connection) = ObsClient::start((&config.obs).into());
         let parts = Parts {
             obs: Arc::new(obs),
             events,
@@ -69,6 +60,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracker: lookit::tracker::macos::MacTracker,
             journal: Journal::new(dir.join("restore.json")),
             config,
+            warnings,
+            config_path,
+            watcher,
         };
         let (snapshot_tx, mut snapshots) = watch::channel(Snapshot::default());
         let print = async {
@@ -84,8 +78,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         // `print` ends once the session drops its sender.
         tokio::join!(session::run(parts, command_rx, snapshot_tx), print);
-        Ok(())
-    })
+    });
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
