@@ -6,14 +6,21 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.23.1"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 lookit-core = { path = "../lookit-core" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 tokio = { version = "1.55.0", features = ["rt", "macros", "sync", "time", "net"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
 
 [dev-dependencies]
 tokio = { version = "1.55.0", features = ["test-util"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3.2"
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = "0.3.2"
+objc2-foundation = "0.3.2"
