@@ -1,0 +1,5 @@
+//! Everything between the pure core and the UI: OBS, journal, config, trackers.
+//! No Rune here (ADR 0003).
+
+pub mod capture;
+pub mod tracker;
