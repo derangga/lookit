@@ -1,0 +1,10 @@
+[package]
+name = "lookit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Empty on purpose: invariant 5. Cargo keeps crates out; nothing keeps std::fs
+# or std::net out, so that half is a review rule.
+[dependencies]

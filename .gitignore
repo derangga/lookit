@@ -16,3 +16,6 @@ AppIcons/
 .beads/embeddeddolt/
 .beads/*.db
 .beads/cache/
+
+# Rust
+target/

@@ -14,6 +14,10 @@
           packages = [
             pkgs.swiftformat
             pkgs.jq
+            pkgs.cargo
+            pkgs.rustc
+            pkgs.clippy
+            pkgs.rustfmt
             # Quartz bindings: used to probe CGWindowList bounds while
             # verifying the stale-window-id question (DESIGN.md, open Q1).
             (pkgs.python3.withPackages (ps: [ ps.pyobjc-framework-Quartz ]))
