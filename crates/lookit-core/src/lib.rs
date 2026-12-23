@@ -10,7 +10,7 @@ mod pick;
 mod shapes;
 mod zoom;
 
-pub use ease::{Direction, eased, next_stop};
+pub use ease::{Direction, Shot, eased_shot, next_stop};
 pub use map::{Pointer, map_cursor};
 pub use pan::{chase_fraction, next_pan_center};
 pub use pick::{TargetError, pick_capture_item};

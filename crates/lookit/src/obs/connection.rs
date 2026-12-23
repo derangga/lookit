@@ -49,7 +49,28 @@ type Reply = oneshot::Sender<Result<Value, ObsError>>;
 struct Request {
     request_type: String,
     data: Value,
+    /// Applied as OBS starts a frame, instead of whenever it arrives.
+    on_frame: bool,
     reply: Reply,
+}
+
+impl Request {
+    fn message(&self, id: u64) -> Value {
+        let mut request = json!({
+            "requestType": self.request_type,
+            "requestData": self.data,
+        });
+        if self.on_frame {
+            // A batch of one: only a batch can ask for SERIAL_FRAME, which is 1.
+            return json!({ "op": 8, "d": {
+                "requestId": id.to_string(),
+                "executionType": 1,
+                "requests": [request],
+            }});
+        }
+        request["requestId"] = id.to_string().into();
+        json!({ "op": 6, "d": request })
+    }
 }
 
 /// Keyed by request id. Ids only grow, so the first entry has the earliest
@@ -117,6 +138,15 @@ impl ObsClient {
         request_type: &str,
         body: impl Serialize,
     ) -> Result<D, ObsError> {
+        self.request(request_type, body, false).await
+    }
+
+    async fn request<D: DeserializeOwned>(
+        &self,
+        request_type: &str,
+        body: impl Serialize,
+        on_frame: bool,
+    ) -> Result<D, ObsError> {
         let data = serde_json::to_value(body)
             .map_err(|_| dropped("could not encode a message for OBS"))?;
         let link = self.link.borrow().clone();
@@ -125,6 +155,7 @@ impl ObsClient {
         link.send(Request {
             request_type: request_type.into(),
             data,
+            on_frame,
             reply,
         })
         .map_err(|_| dropped("not connected to OBS"))?;
@@ -136,6 +167,17 @@ impl ObsClient {
     /// Send a request and discard whatever body the response has.
     pub async fn send(&self, request_type: &str, body: impl Serialize) -> Result<(), ObsError> {
         self.call::<IgnoredAny>(request_type, body).await?;
+        Ok(())
+    }
+
+    /// [`Self::send`], applied as OBS starts its next frame, which is also when
+    /// it answers.
+    pub async fn send_on_frame(
+        &self,
+        request_type: &str,
+        body: impl Serialize,
+    ) -> Result<(), ObsError> {
+        self.request::<IgnoredAny>(request_type, body, true).await?;
         Ok(())
     }
 }
@@ -349,12 +391,8 @@ async fn pump(
             Some(request) = requests.recv() => {
                 next_id += 1;
                 // Registered before it is written, so no answer can beat it.
+                let message = request.message(next_id);
                 waiters.insert(next_id, (Instant::now() + limit, request.reply));
-                let message = json!({ "op": 6, "d": {
-                    "requestType": request.request_type,
-                    "requestId": next_id.to_string(),
-                    "requestData": request.data,
-                }});
                 // A peer that stops reading would otherwise stall the pump.
                 match timeout(limit, write(socket, message)).await {
                     Ok(Ok(())) => {}
@@ -386,11 +424,21 @@ async fn pump(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ResponseHeader {
+struct RequestId {
     request_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Outcome {
     request_status: RequestStatus,
     #[serde(default)]
     response_data: Value,
+}
+
+#[derive(Deserialize)]
+struct BatchResponse {
+    results: Vec<Outcome>,
 }
 
 #[derive(Deserialize)]
@@ -400,20 +448,29 @@ struct RequestStatus {
     comment: Option<String>,
 }
 
-/// The requestId an op 7 belongs to, or `None` if this is not a response.
+/// The requestId an op 7 or 9 belongs to, or `None` if this is not a response.
 fn response_id(frame: &[u8]) -> Option<String> {
-    if op(frame) != Some(7) {
+    if !matches!(op(frame), Some(7 | 9)) {
         return None;
     }
-    payload::<ResponseHeader>(frame).map(|header| header.request_id)
+    payload::<RequestId>(frame).map(|id| id.request_id)
 }
 
-/// The error in an op 7, or `None` when it succeeded.
+/// How the one request went, alone or in a batch.
+fn outcome(frame: &[u8]) -> Option<Outcome> {
+    if op(frame) == Some(9) {
+        payload::<BatchResponse>(frame)?.results.pop()
+    } else {
+        payload(frame)
+    }
+}
+
+/// The error in a response, or `None` when it succeeded.
 fn request_failure(frame: &[u8]) -> Option<ObsError> {
-    let Some(header) = payload::<ResponseHeader>(frame) else {
+    let Some(outcome) = outcome(frame) else {
         return Some(dropped("unreadable response from OBS"));
     };
-    let status = header.request_status;
+    let status = outcome.request_status;
     (!status.result).then_some(ObsError::RequestFailed {
         code: status.code,
         comment: status.comment,
@@ -423,7 +480,7 @@ fn request_failure(frame: &[u8]) -> Option<ObsError> {
 fn response_data(frame: &[u8]) -> Result<Value, ObsError> {
     match request_failure(frame) {
         Some(failure) => Err(failure),
-        None => Ok(payload::<ResponseHeader>(frame).map_or(Value::Null, |h| h.response_data)),
+        None => Ok(outcome(frame).map_or(Value::Null, |o| o.response_data)),
     }
 }
 
@@ -561,6 +618,48 @@ mod tests {
             request_failure(br#"{"op":7,"d":{}}"#),
             Some(dropped("unreadable response from OBS"))
         );
+    }
+
+    #[tokio::test]
+    async fn a_request_for_the_next_frame_is_a_batch_of_one() {
+        let (listener, settings) = listen().await;
+        let (client, _events, mut state) = ObsClient::start(settings);
+        let mut server = identify(&listener).await;
+        reach(&mut state, Connection::Identified).await;
+
+        let refused = Err(ObsError::RequestFailed {
+            code: 600,
+            comment: None,
+        });
+        let cases = [
+            (
+                json!([{ "requestStatus": { "result": true, "code": 100 } }]),
+                Ok(()),
+            ),
+            (
+                json!([{ "requestStatus": { "result": false, "code": 600 } }]),
+                refused,
+            ),
+            (json!([]), Err(dropped("unreadable response from OBS"))),
+        ];
+        for (results, expected) in cases {
+            let obs = async {
+                let batch = hear(&mut server).await;
+                assert_eq!(batch["op"], 8);
+                assert_eq!(batch["d"]["executionType"], 1);
+                let sent = json!([{
+                    "requestType": "SetSceneItemTransform",
+                    "requestData": { "sceneItemId": 2 },
+                }]);
+                assert_eq!(batch["d"]["requests"], sent);
+                let id = &batch["d"]["requestId"];
+                let reply = json!({ "op": 9, "d": { "requestId": id, "results": results } });
+                say(&mut server, reply).await;
+            };
+            let body = json!({ "sceneItemId": 2 });
+            let sent = client.send_on_frame("SetSceneItemTransform", body);
+            assert_eq!(tokio::join!(sent, obs).0, expected);
+        }
     }
 
     // Fake OBS

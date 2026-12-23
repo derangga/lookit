@@ -1110,7 +1110,7 @@ mod tests {
             let [.., last, restore] = &writes[..] else {
                 panic!("{writes:?}")
             };
-            assert_eq!(last.2.bounds_type, "OBS_BOUNDS_SCALE_INNER");
+            assert_eq!(last.2.bounds_type, "OBS_BOUNDS_STRETCH");
             assert_eq!(last.2.crop_left, 0.0);
             assert_eq!(restore.2.bounds_type, "OBS_BOUNDS_NONE");
             drop(ui);

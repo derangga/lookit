@@ -20,7 +20,10 @@ pub trait Obs: Send + Sync + 'static {
 
 impl Obs for ObsClient {
     async fn set_transform(&self, frame: Frame) -> Result<(), ObsError> {
-        self.send("SetSceneItemTransform", frame).await
+        // OBS keeps a cropped item's picture for a whole frame but resizes it on
+        // every draw. A crop landing in between shows the old picture at the new
+        // size: a jump when zooming in, black when zooming out.
+        self.send_on_frame("SetSceneItemTransform", frame).await
     }
 }
 
