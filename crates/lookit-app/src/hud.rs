@@ -591,6 +591,9 @@ pub fn open(
     let slot = Arc::new(OnceLock::new());
     let shared = slot.clone();
     let window = app.overlay(move || {
+        if !capturable {
+            mac::hide_popups_from_capture();
+        }
         let options = OverlayOptions {
             exclude_from_capture: !capturable,
             // A click never focuses or activates.

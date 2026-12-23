@@ -2,9 +2,16 @@
 //! screen coordinates, which are the config's: points from the primary
 //! display's bottom-left, y up.
 
+use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSEvent, NSScreen, NSWindow, NSWorkspace};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSScreen, NSStatusWindowLevel, NSWindow, NSWindowSharingType,
+    NSWorkspace,
+};
+use objc2_core_foundation::{
+    CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, kCFRunLoopCommonModes,
+};
 use objc2_foundation::NSString;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,6 +63,33 @@ pub fn pointer() -> (f64, f64) {
 pub fn dress(window_number: u32) {
     if let Some(window) = window(window_number) {
         window.setHasShadow(true);
+    }
+}
+
+/// Rune excludes the HUD's own window, but its menus and tooltips are windows
+/// AppKit opens, and a recording would show them. AppKit announces neither, so
+/// this looks before each time the run loop sleeps, ahead of Core Animation
+/// drawing what is new. Common modes, because a menu runs in its own.
+pub fn hide_popups_from_capture() {
+    let (Some(main), Some(run_loop)) = (MainThreadMarker::new(), CFRunLoop::main()) else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main);
+    let hide = RcBlock::new(move |_: *mut CFRunLoopObserver, _: CFRunLoopActivity| {
+        for window in app.windows() {
+            // The HUD and the menu bar icon are at this level. The icon may show.
+            if window.level() != NSStatusWindowLevel
+                && window.sharingType() != NSWindowSharingType::None
+            {
+                window.setSharingType(NSWindowSharingType::None);
+            }
+        }
+    });
+    let before = CFRunLoopActivity::BeforeWaiting.0;
+    // SAFETY: the default allocator, a block that is copied, and a constant.
+    unsafe {
+        let observer = CFRunLoopObserver::with_handler(None, before, true, 0, Some(&hide));
+        run_loop.add_observer(observer.as_deref(), kCFRunLoopCommonModes);
     }
 }
 

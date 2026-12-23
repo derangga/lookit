@@ -12,8 +12,10 @@ lookit-core = { path = "../lookit-core" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "da9b4341d95dfff533f4285511b92c9caa18160b", default-features = false, features = ["desktop-shell", "metal-backend", "jpeg"] }
 tokio = { version = "1.55.0", features = ["rt", "macros", "sync", "time", "net"] }
 
-# Already linked by `lookit` and Rune: the pointer, the screens and two window settings.
+# Already linked by `lookit` and Rune: the pointer, the screens and a few window settings.
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
 objc2 = "0.6"
 objc2-app-kit = "0.3.2"
+objc2-core-foundation = "0.3.2"
 objc2-foundation = "0.3.2"
