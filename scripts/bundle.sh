@@ -80,6 +80,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 if [[ -n "$RUST" ]]; then
     plutil -replace LSMinimumSystemVersion -string "$RUST_MINOS" "$APP/Contents/Info.plist"
+    VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+    plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 fi
 
 # The icon. CFBundleIconFile and a plain .icns, not CFBundleIconName — the

@@ -1,0 +1,76 @@
+name: Release
+
+# Push a tag to publish: `git tag v0.1.0 && git push origin v0.1.0`. A pull
+# request that changes how releases are built only tries the builds.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml, scripts/bundle.sh]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      TOOLCHAIN: 1.99.1
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $env:TOOLCHAIN --profile minimal; rustup default $env:TOOLCHAIN
+      - run: cargo build --locked --release -p lookit-app
+      - run: |
+          copy target/release/lookit-app.exe lookit.exe
+          Compress-Archive lookit.exe Lookit-windows-x64.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: Lookit-windows-x64.zip
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: DeterminateSystems/determinate-nix-action@v3
+      - run: ./scripts/bundle.sh --rust --release
+      # ditto, because zip loses what the signature covers.
+      - run: codesign --verify --strict Lookit.app && ditto -c -k --keepParent Lookit.app Lookit-macos-arm64.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: Lookit-macos-arm64.zip
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes "$NOTES" Lookit-*.zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTES: |
+            Neither app is signed, so the system warns the first time.
+
+            - **Windows 10 2004 or newer:** unzip and run `lookit.exe`. If SmartScreen stops it, choose More info, then Run anyway.
+            - **macOS 14 or newer, Apple silicon:** unzip and open `Lookit.app`. If macOS refuses, allow it in System Settings, Privacy & Security.
