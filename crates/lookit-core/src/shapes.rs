@@ -123,7 +123,11 @@ impl InputKind {
     pub fn is_capture(&self) -> bool {
         matches!(
             self.0.as_str(),
-            "screen_capture" | "display_capture" | "window_capture"
+            "screen_capture"
+                | "display_capture"
+                | "window_capture"
+                | "monitor_capture"
+                | "game_capture"
         )
     }
 }

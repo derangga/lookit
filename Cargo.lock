@@ -232,6 +232,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tokio-tungstenite",
+ "windows-sys",
 ]
 
 [[package]]
@@ -247,6 +248,7 @@ dependencies = [
  "objc2-foundation",
  "rune",
  "tokio",
+ "windows-sys",
 ]
 
 [[package]]

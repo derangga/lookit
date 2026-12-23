@@ -37,7 +37,7 @@ A is recommended because its riskiest parts already run: a Rune HUD, tray and ho
 | Windows and Linux behavior of Rune | Read from source only |
 | OBS capture settings on Windows and Linux | Read from OBS 32.1.1 source only |
 
-Nothing has been run on Windows or Linux.
+Nothing had been run on Windows or Linux when this was written. CI now runs the Windows app and tracker on a real desktop, but without OBS and on one display at 100% scaling.
 
 ### What Rune gives us
 
@@ -489,7 +489,7 @@ Steps 4 to 6 need real Windows and Linux machines with OBS.
 
 ## Not checked
 
-- Anything on Windows or Linux.
+- Windows with a real OBS, and with displays of different scaling. Linux at all.
 - Whether the Rune HUD is really absent from a capture.
 - Dragging an overlay and saving its position.
 - Release binary size, idle memory and CPU use.

@@ -6,6 +6,14 @@ use crate::capture::CaptureSource;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(windows)]
+pub mod windows;
+
+/// This platform's.
+#[cfg(target_os = "macos")]
+pub use macos::MacTracker as NativeTracker;
+#[cfg(windows)]
+pub use windows::WinTracker as NativeTracker;
 
 /// The source vanished, or its id now belongs to another process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -59,6 +59,7 @@ pub enum UnresolvedReason {
     WindowGone,
     DisplayGone,
     ApplicationCaptureUnsupported,
+    GameCaptureUnsupported,
     /// OBS's own `type` number, for a bug report.
     Unsupported(Option<i64>),
     DegenerateSource,
@@ -79,6 +80,9 @@ impl UnresolvedReason {
             Self::DisplayGone => "The captured display is gone — re-pick it in OBS".into(),
             Self::ApplicationCaptureUnsupported => {
                 "Application capture is not supported yet".into()
+            }
+            Self::GameCaptureUnsupported => {
+                "Game capture is not supported yet — use a window or display capture".into()
             }
             Self::Unsupported(type_) => {
                 let type_ = type_.map_or_else(|| "?".into(), |t| t.to_string());
@@ -109,6 +113,9 @@ impl From<TargetError> for UnresolvedReason {
             TargetError::SourceNotFound => Self::WindowGone,
             TargetError::UnsupportedCapture { type_: Some(2), .. } => {
                 Self::ApplicationCaptureUnsupported
+            }
+            TargetError::UnsupportedCapture { kind, .. } if kind == "game_capture" => {
+                Self::GameCaptureUnsupported
             }
             TargetError::UnsupportedCapture { type_, .. } => Self::Unsupported(type_),
         }
@@ -150,7 +157,12 @@ pub async fn resolve_target<T: Tracker>(
         .ok_or(UnresolvedReason::DegenerateSource)?;
 
     let bound = tracker.bind(&source, size).map_err(|error| match error {
-        TargetError::SourceNotFound if matches!(source, CaptureSource::MacDisplay(_)) => {
+        TargetError::SourceNotFound
+            if matches!(
+                source,
+                CaptureSource::MacDisplay(_) | CaptureSource::WinMonitor(_)
+            ) =>
+        {
             UnresolvedReason::DisplayGone
         }
         error => error.into(),

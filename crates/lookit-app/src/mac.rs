@@ -2,6 +2,9 @@
 //! screen coordinates, which are the config's: points from the primary
 //! display's bottom-left, y up.
 
+use std::path::PathBuf;
+use std::process::Command;
+
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -14,20 +17,9 @@ use objc2_core_foundation::{
 };
 use objc2_foundation::NSString;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
+use crate::hud::{Rect, Screens};
 
-#[derive(Debug, Default)]
-pub struct Screens {
-    /// Each display's work area, the primary's first.
-    pub work: Vec<Rect>,
-    pub primary_height: f64,
-}
+const OBS: &str = "com.obsproject.obs-studio";
 
 /// Empty off the main thread.
 pub fn screens() -> Screens {
@@ -70,9 +62,11 @@ pub fn dress(window_number: u32) {
 /// AppKit opens, and a recording would show them. AppKit announces neither, so
 /// this looks before each time the run loop sleeps, ahead of Core Animation
 /// drawing what is new. Common modes, because a menu runs in its own.
-pub fn hide_popups_from_capture() {
+///
+/// False when it could not be set up, and then the HUD must not show.
+pub fn hide_popups_from_capture() -> bool {
     let (Some(main), Some(run_loop)) = (MainThreadMarker::new(), CFRunLoop::main()) else {
-        return;
+        return false;
     };
     let app = NSApplication::sharedApplication(main);
     let hide = RcBlock::new(move |_: *mut CFRunLoopObserver, _: CFRunLoopActivity| {
@@ -90,6 +84,7 @@ pub fn hide_popups_from_capture() {
     unsafe {
         let observer = CFRunLoopObserver::with_handler(None, before, true, 0, Some(&hide));
         run_loop.add_observer(observer.as_deref(), kCFRunLoopCommonModes);
+        observer.is_some()
     }
 }
 
@@ -104,8 +99,17 @@ fn window(number: u32) -> Option<Retained<NSWindow>> {
     app.windowWithWindowNumber(number as isize)
 }
 
-pub fn installed(bundle_id: &str) -> bool {
+pub fn obs_installed() -> bool {
     NSWorkspace::sharedWorkspace()
-        .URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id))
+        .URLForApplicationWithBundleIdentifier(&NSString::from_str(OBS))
         .is_some()
+}
+
+// Both are waited for, so no zombie is left behind.
+pub fn open_obs() -> std::io::Result<()> {
+    Command::new("open").args(["-b", OBS]).status().map(drop)
+}
+
+pub fn edit(file: PathBuf) -> std::io::Result<()> {
+    Command::new("open").arg(file).status().map(drop)
 }
