@@ -3,7 +3,8 @@
 //! display's bottom-left, y up.
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSEvent, NSScreen, NSWorkspace};
+use objc2::rc::Retained;
+use objc2_app_kit::{NSApplication, NSEvent, NSScreen, NSWindow, NSWorkspace};
 use objc2_foundation::NSString;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,14 +54,20 @@ pub fn pointer() -> (f64, f64) {
 
 /// Rune leaves a window without one.
 pub fn dress(window_number: u32) {
-    let Some(main) = MainThreadMarker::new() else {
-        return;
-    };
-    let app = NSApplication::sharedApplication(main);
-    let Some(window) = app.windowWithWindowNumber(window_number as isize) else {
-        return;
-    };
-    window.setHasShadow(true);
+    if let Some(window) = window(window_number) {
+        window.setHasShadow(true);
+    }
+}
+
+pub fn redraw_shadow(window_number: u32) {
+    if let Some(window) = window(window_number) {
+        window.invalidateShadow();
+    }
+}
+
+fn window(number: u32) -> Option<Retained<NSWindow>> {
+    let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
+    app.windowWithWindowNumber(number as isize)
 }
 
 pub fn installed(bundle_id: &str) -> bool {

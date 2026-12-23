@@ -29,15 +29,15 @@ pub struct Frame {
     pub cut: u64,
 }
 
-/// The scene to picture, if one should be.
+/// The scene there is to picture, and whether anyone is looking.
 fn look(
     snapshots: &mut watch::Receiver<Snapshot>,
     visible: &mut watch::Receiver<bool>,
-) -> Option<SceneName> {
-    let visible = *visible.borrow_and_update();
+) -> (Option<SceneName>, bool) {
     let snapshot = snapshots.borrow_and_update();
-    let shown = visible && snapshot.connection.is_usable();
-    snapshot.scene.clone().filter(|_| shown)
+    let usable = snapshot.connection.is_usable();
+    let scene = snapshot.scene.clone().filter(|_| usable);
+    (scene, *visible.borrow_and_update())
 }
 
 fn publish(frames: &watch::Sender<Frame>, next: Frame) {
@@ -57,12 +57,12 @@ pub async fn feed(
     mut visible: watch::Receiver<bool>,
     frames: watch::Sender<Frame>,
 ) {
-    let mut scene = look(&mut snapshots, &mut visible);
+    let (mut scene, mut shown) = look(&mut snapshots, &mut visible);
     let mut last = None;
     let mut good = Instant::now();
     let mut cut = 0;
     loop {
-        let pictured = scene.clone();
+        let pictured = scene.clone().filter(|_| shown);
         let shot = async {
             match &pictured {
                 Some(scene) => screenshot(&*obs, scene).await,
@@ -94,10 +94,16 @@ pub async fn feed(
                 () = sleep_until(next.unwrap_or_else(Instant::now)), if next.is_some() => break,
             }
             let now = look(&mut snapshots, &mut visible);
-            if now != scene {
-                scene = now;
+            if now == (scene.clone(), shown) {
+                continue;
+            }
+            let same = now.0 == scene;
+            (scene, shown) = now;
+            good = Instant::now();
+            // Hiding keeps the picture, or the preview would open on an empty
+            // box and blink when the first new frame came.
+            if !same {
                 last = None;
-                good = Instant::now();
                 cut += 1;
                 publish(
                     &frames,
@@ -106,8 +112,8 @@ pub async fn feed(
                         ..Frame::default()
                     },
                 );
-                break;
             }
+            break;
         }
     }
 }
@@ -243,14 +249,24 @@ mod tests {
             wait(10).await;
             hud.visible.send_replace(false);
             wait(10).await;
-            assert!(hud.picture().is_none());
             let taken = shots(&rig);
             wait(5000).await;
             assert_eq!(shots(&rig), taken, "hidden");
+            assert_eq!(hud.picture().as_deref(), Some(BROWSER), "to open with");
 
             hud.visible.send_replace(true);
             wait(1).await;
             assert_eq!(shots(&rig), taken + 1, "at once when shown again");
+            assert!(!hud.stale());
+
+            hud.visible.send_replace(false);
+            wait(10).await;
+            hud.show(|s| s.scene = Some(SceneName(TERMINAL.into())));
+            wait(10).await;
+            assert!(hud.picture().is_none(), "not a scene left while hidden");
+            hud.visible.send_replace(true);
+            wait(10).await;
+            assert_eq!(hud.picture().as_deref(), Some(TERMINAL));
 
             let lost = Connection::Disconnected(DisconnectReason::Refused);
             hud.show(|s| s.connection = lost);

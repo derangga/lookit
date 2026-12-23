@@ -2,6 +2,7 @@
 //! only send on channels and move the HUD.
 
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use lookit::config;
 use lookit::preview::Frame;
@@ -10,8 +11,8 @@ use lookit_core::SceneName;
 use rune::{
     Align, AppHandle, Color, Cx, Drag, El, Icon, ImageLimits, KeyPolicy, MacVisualEffectMaterial,
     MaterialParams, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec,
-    OverlaySupport, Phase, Pixels, PopupItem, PopupMenu, SurfaceFit, SystemMaterial, TextStyle, Tx,
-    col, el, icon, oklcha, row, text,
+    OverlaySupport, Phase, Pixels, PopupItem, PopupMenu, Spring, SurfaceFit, SystemMaterial,
+    TextStyle, Tx, col, el, icon, oklcha, row, text,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -29,6 +30,11 @@ const WIDTH: f32 = PREVIEW_WIDTH + 2.0 * 10.0;
 const TOP: f32 = 8.0;
 const BOTTOM: f32 = 6.0;
 const SPACE: f32 = 4.0;
+
+/// Springs, so that a second click turns the motion around where it is. Closing
+/// is quicker: by then the user is done with the preview.
+const OPEN_MOTION: Spring = Spring::new(0.28, 0.0);
+const CLOSE_MOTION: Spring = Spring::new(0.22, 0.0);
 
 /// What the preview box holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,6 +77,11 @@ pub struct HudState {
     pixels: Pixels,
     preview: Preview,
     expanded: bool,
+    /// Collapsed, but still moving: the window keeps its full size until then.
+    closing: bool,
+    /// Counts the presses, so only the last one's motion settles.
+    toggles: u32,
+    number: Option<u32>,
     /// Capture exclusion is in force: without it the HUD never shows.
     allowed: bool,
     placed: bool,
@@ -97,6 +108,9 @@ impl HudState {
             pixels,
             preview: Preview::default(),
             expanded: true,
+            closing: false,
+            toggles: 0,
+            number: None,
             allowed: false,
             placed: false,
             saved: None,
@@ -110,7 +124,16 @@ impl HudState {
     }
 
     fn size(&self) -> (f32, f32) {
-        let height = if self.expanded {
+        self.size_with(self.expanded)
+    }
+
+    /// The window's own size does not animate: the HUD moves inside it.
+    fn window_size(&self) -> (f32, f32) {
+        self.size_with(self.expanded || self.closing)
+    }
+
+    fn size_with(&self, preview: bool) -> (f32, f32) {
+        let height = if preview {
             TOP + preview_height(self.snapshot.canvas) + SPACE + CHIP + BOTTOM
         } else {
             TOP + CHIP + BOTTOM
@@ -121,7 +144,7 @@ impl HudState {
     /// Put the HUD where `origin` says, at the size it is now.
     fn place(&self, screens: &Screens) {
         if let Some(window) = self.window.get() {
-            let rect = placement(self.origin, self.size(), screens.primary_height);
+            let rect = placement(self.origin, self.window_size(), screens.primary_height);
             window.set_placement(Some(rect));
         }
     }
@@ -174,8 +197,33 @@ impl HudState {
 
     fn toggle_preview(&mut self) {
         self.expanded = !self.expanded;
-        self.visible.send_replace(self.expanded && self.shown());
-        self.place(&mac::screens());
+        self.closing = !self.expanded;
+        self.toggles += 1;
+        if self.expanded {
+            self.visible.send_replace(self.shown());
+            self.place(&mac::screens());
+        }
+        if let Some(window) = self.window.get() {
+            follow(window.clone(), self.toggles, self.motion());
+        }
+    }
+
+    fn motion(&self) -> Spring {
+        if self.expanded {
+            OPEN_MOTION
+        } else {
+            CLOSE_MOTION
+        }
+    }
+
+    /// The motion of press `toggle` is over. Until now a closing preview stayed
+    /// live, so it leaves as a picture and not as an empty box.
+    fn settled(&mut self, toggle: u32) {
+        if toggle == self.toggles && self.closing {
+            self.closing = false;
+            self.visible.send_replace(false);
+            self.place(&mac::screens());
+        }
     }
 
     fn displays_changed(&mut self, screens: &Screens) {
@@ -300,6 +348,26 @@ fn scene_menu(scenes: &[SceneName], current: Option<&SceneName>) -> PopupMenu {
     menu.item(PopupItem::new(OPEN, "Open OBS"))
 }
 
+/// AppKit draws the shadow from the window's pixels, but only looks again when
+/// the window resizes, which it does not while the HUD moves inside it.
+fn follow(window: OverlayHandle<HudState>, toggle: u32, motion: Spring) {
+    std::thread::spawn(move || {
+        let length = motion.settling_duration(0.002) + 0.05;
+        let end = Instant::now() + Duration::from_secs_f32(length);
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(16));
+            window.update_if(|hud: &mut HudState, _| {
+                hud.number.inspect(|number| mac::redraw_shadow(*number));
+                false
+            });
+        }
+        window.update(move |hud: &mut HudState, tx| {
+            tx.instant();
+            hud.settled(toggle);
+        });
+    });
+}
+
 fn open_obs() {
     std::thread::spawn(|| {
         // Waited for, so no zombie is left behind.
@@ -345,7 +413,7 @@ fn chip(dark: bool, key: &'static str, width: f32, enabled: bool, help: String) 
         .help(help)
         .disabled(!enabled);
     if enabled {
-        chip.press_fill(ink(dark, 0.18))
+        chip.press_fill(ink(dark, 0.18)).press_scale(0.97)
     } else {
         chip.opacity(0.4)
     }
@@ -359,23 +427,39 @@ fn view(hud: &HudState, cx: &mut Cx<HudState>) -> El {
     let dark = cx.system_dark();
     let status = status(&hud.snapshot);
     let (width, height) = hud.size();
+    let motion = hud.motion();
 
     let material = MaterialParams::new().macos_material(MacVisualEffectMaterial::HudWindow);
-    let mut root = col()
-        .size(width, height)
+    let mut body = col()
+        .key("body")
+        .w(width)
+        .animated_height(height, motion)
+        .justify_end()
         .px(10.0)
-        .pt(TOP)
         .pb(BOTTOM)
         .gap(SPACE)
         .radius(12.0)
+        .clip_rounded(12.0)
         .system_material_with(SystemMaterial::Popover, material)
         .on_drag(|hud: &mut HudState, drag: &mut Drag, _: &mut Tx| {
             hud.dragged(drag.phase, drag.cancelled(), mac::pointer());
         });
-    if hud.expanded {
-        root = root.child(preview(hud, dark, status.as_deref()));
+    if hud.expanded || hud.closing {
+        // It stays where it is and the top edge moves over it, while it shrinks a
+        // little toward the row that brings it back.
+        let shown = if hud.expanded { 1.0 } else { 0.0 };
+        body = body.child(
+            preview(hud, dark, status.as_deref())
+                .origin(0.5, 1.0)
+                .scale(0.96 + 0.04 * shown)
+                .scale_motion(motion)
+                .opacity(shown)
+                .opacity_motion(motion),
+        );
     }
-    root.child(controls(hud, dark, status))
+    let body = body.child(controls(hud, dark, status));
+    // The bottom edge is the fixed one.
+    col().w_full().h_full().justify_end().child(body)
 }
 
 /// The picture and what is wrong share one box: when there is something to say,
@@ -431,7 +515,7 @@ fn controls(hud: &HudState, dark: bool, status: Option<String>) -> El {
             16.0,
         ))
         .on_press(|hud: &mut HudState, tx: &mut Tx| {
-            tx.instant();
+            tx.animated();
             hud.toggle_preview();
         });
     let scenes = chip(dark, "scene", SCENE_WIDTH, hud.obs_installed, scene)
@@ -484,6 +568,8 @@ fn controls(hud: &HudState, dark: bool, status: Option<String>) -> El {
 
     // The gap keeps Quit away from the chips pressed mid-demo.
     row()
+        // Or it is a new row, fading in, whenever the preview above comes or goes.
+        .key("controls")
         .size(PREVIEW_WIDTH, CHIP)
         .gap(8.0)
         .child(quit)
@@ -535,7 +621,9 @@ pub fn open(
                     );
                 }
                 if let Some(window) = shared.get() {
+                    let number = created.window_number;
                     window.update(move |hud: &mut HudState, _| {
+                        hud.number = number;
                         hud.allowed = allowed;
                         hud.show_if_ready();
                     });
@@ -755,9 +843,29 @@ mod tests {
         hud.show_if_ready();
         assert!(*seen.borrow());
         hud.toggle_preview();
+        assert!(*seen.borrow(), "still leaving");
+        hud.settled(hud.toggles);
         assert!(!*seen.borrow(), "collapsed");
         hud.toggle_preview();
         assert!(*seen.borrow());
+    }
+
+    #[test]
+    fn a_second_click_turns_the_motion_around() {
+        let (mut hud, _, seen) = state();
+        (hud.allowed, hud.placed) = (true, true);
+        hud.show_if_ready();
+        let (full, small) = (hud.size(), (300.0, 46.0));
+        hud.toggle_preview();
+        assert_eq!((hud.size(), hud.window_size()), (small, full));
+        let closed = hud.toggles;
+        hud.toggle_preview();
+        hud.settled(closed);
+        assert_eq!(hud.window_size(), full, "the first press ended too late");
+        assert!(*seen.borrow());
+        hud.toggle_preview();
+        hud.settled(hud.toggles);
+        assert_eq!(hud.window_size(), small);
     }
 
     #[test]
@@ -839,7 +947,7 @@ mod tests {
 
     /// Long enough for Rune to finish moving whatever changed.
     fn settle(rt: &mut Runtime<HudState>) {
-        rt.set_viewport(rt.state.size(), 2.0);
+        rt.set_viewport(rt.state.window_size(), 2.0);
         rt.update(|_, _| {});
         for _ in 0..120 {
             rt.frame(1.0 / 60.0);
@@ -881,8 +989,9 @@ mod tests {
         assert_eq!(sent.try_recv(), Ok(Command::Reset));
 
         press(&mut rt, EYE_AT);
+        rt.state.settled(rt.state.toggles);
         assert!(!*seen.borrow(), "the feed is told");
-        assert_eq!(rt.state.size(), (300.0, 46.0));
+        assert_eq!(rt.state.window_size(), (300.0, 46.0));
         settle(&mut rt);
         press(&mut rt, EYE_AT);
         assert!(*seen.borrow());
