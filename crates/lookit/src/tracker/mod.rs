@@ -8,12 +8,22 @@ use crate::capture::CaptureSource;
 pub mod macos;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(target_os = "linux")]
+pub mod x11;
 
 /// This platform's.
 #[cfg(target_os = "macos")]
-pub use macos::MacTracker as NativeTracker;
+pub fn native() -> macos::MacTracker {
+    macos::MacTracker
+}
 #[cfg(windows)]
-pub use windows::WinTracker as NativeTracker;
+pub fn native() -> windows::WinTracker {
+    windows::WinTracker
+}
+#[cfg(target_os = "linux")]
+pub fn native() -> x11::X11Tracker {
+    x11::X11Tracker::new()
+}
 
 /// The source vanished, or its id now belongs to another process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +40,8 @@ pub enum TargetError {
         kind: String,
         type_: Option<i64>,
     },
+    /// Nothing here can be followed, whatever is captured.
+    UnsupportedSession,
 }
 
 impl From<lookit_core::TargetError> for TargetError {
@@ -43,6 +55,11 @@ impl From<lookit_core::TargetError> for TargetError {
 
 pub trait Tracker {
     type Bound;
+
+    /// Whether this desktop session lets anything be followed.
+    fn supported(&self) -> Result<(), TargetError> {
+        Ok(())
+    }
 
     /// Find the source, and prove it is the size OBS reports.
     fn bind(&self, source: &CaptureSource, size: SourceSize) -> Result<Self::Bound, TargetError>;

@@ -37,13 +37,13 @@ A is recommended because its riskiest parts already run: a Rune HUD, tray and ho
 | Windows and Linux behavior of Rune | Read from source only |
 | OBS capture settings on Windows and Linux | Read from OBS 32.1.1 source only |
 
-Nothing had been run on Windows or Linux when this was written. CI now runs the Windows app and tracker on a real desktop, but without OBS and on one display at 100% scaling.
+Nothing had been run on Windows or Linux when this was written. CI now runs the Windows app and tracker on a real desktop, but without OBS and on one display at 100% scaling. The Linux app was run in a container against OBS 30.0.2 on X11, for two monitors and a window, with and without OBS's own crop. There, OBS had no GPU, so its window picture was copied for it.
 
 ### What Rune gives us
 
 | Lookit needs | macOS | Windows | Linux X11 | Linux Wayland |
 |---|---|---|---|---|
-| Tray icon and menu | Yes | Yes | Yes. GNOME needs an extension | Same as X11 |
+| Tray icon and menu | Yes | Yes | Yes. GNOME needs an extension, which Ubuntu 24.04 ships and turns on | Same as X11 |
 | Global hotkeys, changeable at runtime | Yes, no permission prompt | Yes | Yes | Through the desktop portal. The user may be asked, and may pick a different key |
 | HUD that never takes focus | Yes | Yes | Yes | Only where the compositor has layer-shell. GNOME does not |
 | HUD placed and kept on top | Yes | Yes | Yes | Not on GNOME ([#11497](https://github.com/anomalyco/rune/issues/11497)) |
@@ -489,7 +489,7 @@ Steps 4 to 6 need real Windows and Linux machines with OBS.
 
 ## Not checked
 
-- Windows with a real OBS, and with displays of different scaling. Linux at all.
+- Windows with a real OBS, and with displays of different scaling. Linux on a real machine.
 - Whether the Rune HUD is really absent from a capture.
 - Dragging an overlay and saving its position.
 - Release binary size, idle memory and CPU use.

@@ -60,6 +60,9 @@ pub enum UnresolvedReason {
     DisplayGone,
     ApplicationCaptureUnsupported,
     GameCaptureUnsupported,
+    PipeWireUnsupported,
+    /// Wayland does not tell an app where the cursor is.
+    SessionUnsupported,
     /// OBS's own `type` number, for a bug report.
     Unsupported(Option<i64>),
     DegenerateSource,
@@ -84,6 +87,12 @@ impl UnresolvedReason {
             Self::GameCaptureUnsupported => {
                 "Game capture is not supported yet — use a window or display capture".into()
             }
+            Self::PipeWireUnsupported => {
+                "PipeWire captures are not supported — use Window Capture (Xcomposite) or \
+                 Screen Capture (XSHM)"
+                    .into()
+            }
+            Self::SessionUnsupported => "Zoom needs an X11 session, not Wayland".into(),
             Self::Unsupported(type_) => {
                 let type_ = type_.map_or_else(|| "?".into(), |t| t.to_string());
                 format!("This capture type is not supported yet (type {type_})")
@@ -117,7 +126,11 @@ impl From<TargetError> for UnresolvedReason {
             TargetError::UnsupportedCapture { kind, .. } if kind == "game_capture" => {
                 Self::GameCaptureUnsupported
             }
+            TargetError::UnsupportedCapture { kind, .. } if kind.starts_with("pipewire-") => {
+                Self::PipeWireUnsupported
+            }
             TargetError::UnsupportedCapture { type_, .. } => Self::Unsupported(type_),
+            TargetError::UnsupportedSession => Self::SessionUnsupported,
         }
     }
 }
@@ -132,6 +145,7 @@ pub async fn resolve_target<T: Tracker>(
     tracker: &T,
     preferring: &HashMap<SceneName, InputName>,
 ) -> Result<Resolved<T::Bound>, UnresolvedReason> {
+    tracker.supported()?;
     let scene = program_scene(obs).await?;
     let list: SceneItemListResponse = obs
         .call("GetSceneItemList", SceneRequest::new(&scene))
@@ -160,7 +174,9 @@ pub async fn resolve_target<T: Tracker>(
         TargetError::SourceNotFound
             if matches!(
                 source,
-                CaptureSource::MacDisplay(_) | CaptureSource::WinMonitor(_)
+                CaptureSource::MacDisplay(_)
+                    | CaptureSource::WinMonitor(_)
+                    | CaptureSource::X11Monitor { .. }
             ) =>
         {
             UnresolvedReason::DisplayGone
@@ -438,6 +454,27 @@ pub(crate) mod tests {
         let preferred = HashMap::from([(SceneName(BROWSER.into()), InputName("terminal".into()))]);
         let found = resolve_target(&*rig, &rig, &preferred).await.unwrap();
         assert_eq!(found.target.item_id, SceneItemId(7));
+    }
+
+    #[tokio::test]
+    async fn an_unsupported_session_is_said_before_obs_is_asked() {
+        struct Wayland;
+        impl Tracker for Wayland {
+            type Bound = ();
+            fn supported(&self) -> Result<(), TargetError> {
+                Err(TargetError::UnsupportedSession)
+            }
+            fn bind(&self, _: &CaptureSource, _: SourceSize) -> Result<(), TargetError> {
+                unreachable!()
+            }
+            fn sample(&self, _: &()) -> Result<Pointer, SourceGone> {
+                unreachable!()
+            }
+        }
+        let rig = Rig::new();
+        let found = resolve_target(&*rig, &Wayland, &HashMap::new()).await;
+        assert_eq!(found.unwrap_err(), UnresolvedReason::SessionUnsupported);
+        assert!(rig.state().log.is_empty());
     }
 
     #[tokio::test]

@@ -5,12 +5,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod hotkeys;
+#[cfg_attr(target_os = "linux", path = "no_hud.rs")]
 mod hud;
 mod icon;
 mod menu;
-/// What the HUD needs of the platform.
+/// What the app needs of the platform.
 #[cfg_attr(target_os = "macos", path = "mac.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod native;
 
 use std::path::{Path, PathBuf};
@@ -19,12 +21,8 @@ use std::sync::Arc;
 use lookit::config::{self, ConfigWatcher};
 use lookit::journal::Journal;
 use lookit::obs::ObsClient;
-use lookit::preview::{self, Frame};
 use lookit::session::{self, Command, Parts, Snapshot, read_config};
-use rune::{
-    App, AppHandle, AppSpec, OverlayHandle, Pixels, ShortcutId, Tray, TrayEvent, TrayItem,
-    TraySpec, el,
-};
+use rune::{App, AppHandle, AppSpec, ShortcutId, Tray, TrayEvent, TrayItem, TraySpec, el};
 use tokio::sync::{mpsc, watch};
 
 #[derive(Default)]
@@ -46,7 +44,6 @@ impl Drop for QuitOnDrop {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
 fn main() {
     let Some(dir) = config::default_dir() else {
         eprintln!("lookit: no home directory");
@@ -70,31 +67,10 @@ fn main() {
     let file = dir.join("config.json");
     handle.update(move |state, _| show_tray(state, quitter, sender, file));
 
-    // Makes it visible to a screenshot, for the verification script only.
-    let capturable = std::env::var("LOOKIT_HUD_CAPTURABLE").is_ok_and(|v| v == "1");
-    let (visible, visible_rx) = watch::channel(false);
-    let pixels = Pixels::new();
-    let window = hud::open(
-        &handle,
-        commands.clone(),
-        visible,
-        pixels.clone(),
-        capturable,
-    );
-    let hud = HudEnd {
-        window,
-        pixels,
-        visible: visible_rx,
-    };
-
+    let hud = hud::start(&handle, commands.clone());
     std::thread::spawn(move || run_session(&dir, handle, commands, command_rx, hud));
     // On macOS this does not return: Rune ends the process.
     app.run();
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn main() {
-    eprintln!("only macOS and Windows have a tracker so far");
 }
 
 fn show_tray(
@@ -106,6 +82,8 @@ fn show_tray(
     state.menu = menu::menu_items(&Snapshot::default(), &[]);
     let spec = TraySpec::new("dev.lookit.app", "Lookit", icon::icon())
         .tooltip("Lookit")
+        // Linux panels recolour a named icon to suit themselves, but not pixels.
+        .icon_name("zoom-in-symbolic")
         .menu(state.menu.clone())
         .menu_on_primary_click(true);
     // Runs on the main thread, so it only hands work on.
@@ -151,18 +129,12 @@ fn edit(config: PathBuf) {
     });
 }
 
-struct HudEnd {
-    window: OverlayHandle<hud::HudState>,
-    pixels: Pixels,
-    visible: watch::Receiver<bool>,
-}
-
 fn run_session(
     dir: &Path,
     handle: AppHandle<State>,
     commands: mpsc::UnboundedSender<Command>,
     command_rx: mpsc::UnboundedReceiver<Command>,
-    hud: HudEnd,
+    hud: hud::HudEnd,
 ) {
     let _quit = QuitOnDrop(handle.clone());
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -184,7 +156,7 @@ fn run_session(
             obs: obs.clone(),
             events,
             connection,
-            tracker: lookit::tracker::NativeTracker,
+            tracker: lookit::tracker::native(),
             journal: Journal::new(dir.join("restore.json")),
             config,
             warnings,
@@ -192,18 +164,11 @@ fn run_session(
             watcher,
         };
         let (snapshot_tx, mut snapshots) = watch::channel(Snapshot::default());
-        let (frame_tx, frames) = watch::channel(Frame::default());
-        let feed = preview::feed(obs, snapshots.clone(), hud.visible, frame_tx);
-        let window = hud.window.clone();
+        let previews = hud.show_previews(obs, snapshots.clone());
         let forward = async {
             while snapshots.changed().await.is_ok() {
                 let snapshot = snapshots.borrow_and_update().clone();
-                let drawn = snapshot.clone();
-                window.update(move |hud, tx| {
-                    // Rune would animate the change, on a HUD that resizes at once.
-                    tx.instant();
-                    hud.draw(drawn);
-                });
+                hud.draw(snapshot.clone());
                 let (registrar, sender) = (handle.clone(), commands.clone());
                 handle.update_if(move |state, _| {
                     draw(state, snapshot, registrar, sender);
@@ -215,9 +180,8 @@ fn run_session(
         // The rest end once the session drops its sender.
         tokio::join!(
             session::run(parts, command_rx, snapshot_tx),
-            feed,
+            previews,
             forward,
-            hud::show_frames(frames, hud.pixels, hud.window),
         );
     });
 }
@@ -246,9 +210,16 @@ fn sync(
         registered: &mut state.shortcuts,
     };
     let before = state.hotkeys.warnings.clone();
-    state
-        .hotkeys
-        .update(&state.drawn.keys, retry, &mut registrar);
+    // Zoom cannot work on Wayland, and asking for hotkeys there shows a prompt.
+    #[cfg(target_os = "linux")]
+    let wanted = !lookit::tracker::x11::is_wayland();
+    #[cfg(not(target_os = "linux"))]
+    let wanted = true;
+    if wanted {
+        state
+            .hotkeys
+            .update(&state.drawn.keys, retry, &mut registrar);
+    }
     for warning in &state.hotkeys.warnings {
         if !before.contains(warning) {
             eprintln!("lookit: ⚠ {}: {}", warning.key, warning.detail);

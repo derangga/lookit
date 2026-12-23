@@ -94,7 +94,7 @@ fn locate(source: &CaptureSource) -> Option<Located> {
     match source {
         CaptureSource::MacWindow(id) => locate_window(*id),
         CaptureSource::MacDisplay(uuid) => locate_display(uuid),
-        CaptureSource::WinWindow(_) | CaptureSource::WinMonitor(_) => None,
+        _ => None,
     }
 }
 

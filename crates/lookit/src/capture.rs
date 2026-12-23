@@ -1,5 +1,6 @@
 //! The boundary for input settings: OBS JSON to what is captured.
 
+use lookit_core::CropInsets;
 use serde_json::Value;
 
 use crate::tracker::TargetError;
@@ -12,12 +13,72 @@ pub struct WindowId(pub u32);
 pub struct DisplayUuid(pub String);
 
 /// Only what Lookit can zoom, so a bound tracker cannot hold anything else.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CaptureSource {
     MacWindow(WindowId),
     MacDisplay(DisplayUuid),
     WinWindow(WinWindow),
     WinMonitor(MonitorId),
+    X11Window(X11Window),
+    /// By its place in RandR's list, which is all OBS saves.
+    X11Monitor {
+        index: usize,
+        cut: CropInsets,
+    },
+}
+
+/// Linux OBS saves the id, and the name and class to find it again by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct X11Window {
+    pub id: u32,
+    pub name: String,
+    pub class: String,
+    pub cut: CropInsets,
+    /// OBS's `include_border`.
+    pub border: bool,
+}
+
+impl X11Window {
+    fn parse(settings: &Value) -> Option<Self> {
+        let mut parts = settings.get("capture_window")?.as_str()?.splitn(3, "\r\n");
+        // OBS prints the id signed.
+        let id = parts.next()?.parse::<i64>().ok()? as u32;
+        let mut text = || parts.next().unwrap_or_default().to_owned();
+        Some(Self {
+            id,
+            name: text(),
+            class: text(),
+            cut: cut(settings),
+            border: flag(settings, "include_border"),
+        })
+    }
+}
+
+/// The crop a Linux capture applies itself, before the scene item's.
+fn cut(settings: &Value) -> CropInsets {
+    let side = |name| settings.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+    CropInsets {
+        left: side("cut_left"),
+        top: side("cut_top"),
+        right: side("cut_right"),
+        bottom: side("cut_bot"),
+    }
+}
+
+fn flag(settings: &Value, name: &str) -> bool {
+    settings.get(name).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// `unpicked` is the default OBS leaves out.
+fn x11_monitor(settings: &Value, unpicked: i64) -> Result<CaptureSource, TargetError> {
+    let index = settings.get("screen").map_or(Some(unpicked), Value::as_i64);
+    let index = index.and_then(|index| usize::try_from(index).ok());
+    index
+        .map(|index| CaptureSource::X11Monitor {
+            index,
+            cut: cut(settings),
+        })
+        .ok_or(TargetError::SourceNotFound)
 }
 
 /// The device interface name OBS saved, or an older OBS's device name.
@@ -162,6 +223,18 @@ pub fn capture_source(input_kind: &str, settings: &Value) -> Result<CaptureSourc
             .map(CaptureSource::WinWindow)
             .ok_or_else(unsupported),
         "game_capture" => Err(unsupported()),
+        // Of another X server, where this one's cursor means nothing.
+        "xshm_input" | "xshm_input_v2"
+            if flag(settings, "advanced") && settings.get("server").is_some_and(|s| s != "") =>
+        {
+            Err(unsupported())
+        }
+        "xshm_input" => x11_monitor(settings, 0),
+        "xshm_input_v2" => x11_monitor(settings, -1),
+        "xcomposite_input" => X11Window::parse(settings)
+            .map(CaptureSource::X11Window)
+            .ok_or(TargetError::SourceNotFound),
+        kind if kind.starts_with("pipewire-") => Err(unsupported()),
         _ => mac_source(input_kind, settings),
     }
 }
@@ -291,6 +364,59 @@ mod tests {
         assert_eq!(rate(uwp, 0, ("New", uwp, "app.exe")), None);
         assert_eq!(rate(uwp, 2, ("Doc", uwp, "b.exe")), None);
         assert_eq!(rate(uwp, 2, ("Doc", uwp, "app.exe")), Some(0));
+    }
+
+    #[test]
+    fn an_x11_monitor_is_an_index_with_a_crop() {
+        let monitor = |index, cut| Ok(CaptureSource::X11Monitor { index, cut });
+        let none = CropInsets::default();
+        let parse = |settings| capture_source("xshm_input_v2", &settings);
+        assert_eq!(parse(json!({"screen": 1})), monitor(1, none));
+        let cut = CropInsets {
+            left: -4.0,
+            top: 3.0,
+            right: 2.0,
+            bottom: 1.0,
+        };
+        let settings = json!({"screen": 0, "cut_left": -4, "cut_top": 3,
+                              "cut_right": 2, "cut_bot": 1});
+        assert_eq!(parse(settings), monitor(0, cut));
+
+        let missing = Err(TargetError::SourceNotFound);
+        assert_eq!(parse(json!({})), missing, "never picked");
+        assert_eq!(parse(json!({"screen": -1})), missing);
+        let old = capture_source("xshm_input", &json!({}));
+        assert_eq!(old, monitor(0, none), "the old kind starts at the first");
+
+        assert!(parse(json!({"screen": 0, "advanced": true, "server": ":1"})).is_err());
+        // Left over from when "advanced" was on.
+        assert!(parse(json!({"screen": 0, "server": ":1"})).is_ok());
+        assert!(parse(json!({"screen": 0, "advanced": true, "server": ""})).is_ok());
+    }
+
+    #[test]
+    fn an_x11_window_is_its_id_name_and_class() {
+        let parse = |settings| capture_source("xcomposite_input", &settings);
+        let window = |settings| match parse(settings) {
+            Ok(CaptureSource::X11Window(window)) => window,
+            other => panic!("{other:?}"),
+        };
+        let saved = "46137347\r\nDoc - a: b\r\nfirefox";
+        let found = window(json!({"capture_window": saved, "cut_top": 8}));
+        assert_eq!(found.id, 46_137_347);
+        assert_eq!((&*found.name, &*found.class), ("Doc - a: b", "firefox"));
+        assert_eq!((found.cut.top, found.border), (8.0, false));
+        assert!(window(json!({"capture_window": saved, "include_border": true})).border);
+        let high = window(json!({"capture_window": "-1\r\na\r\nb"}));
+        assert_eq!(high.id, u32::MAX, "printed signed");
+        for never in [json!({}), json!({"capture_window": ""})] {
+            assert_eq!(parse(never), Err(TargetError::SourceNotFound));
+        }
+        let pipewire = capture_source("pipewire-screen-capture-source", &json!({}));
+        assert!(matches!(
+            pipewire,
+            Err(TargetError::UnsupportedCapture { .. })
+        ));
     }
 
     #[test]

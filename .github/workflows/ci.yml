@@ -17,11 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15
-          # The app has no Linux shell yet.
-          - os: ubuntu-latest
-            packages: -p lookit -p lookit-core
+        os: [macos-15, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -35,8 +31,11 @@ jobs:
           cmd-format: nix develop -c {0}
           cache-on-failure: true
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets ${{ matrix.packages }} -- -D warnings
-      - run: cargo test --locked ${{ matrix.packages }}
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Tests that need an X server
+        if: runner.os == 'Linux'
+        run: xvfb-run -a cargo test --locked -p lookit -- --ignored live_ --nocapture --test-threads 1
 
   # Nix does not run on Windows, so this version is kept equal to flake.lock's.
   windows:

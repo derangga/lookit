@@ -58,9 +58,30 @@ jobs:
           path: Lookit-macos-arm64.zip
           if-no-files-found: error
 
+  linux:
+    needs: version
+    # The oldest runner, because the app needs a glibc at least as new.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      TOOLCHAIN: 1.99.1
+    steps:
+      - uses: actions/checkout@v7
+      # Not Nix: its programs only start where Nix is installed.
+      - run: rustup toolchain install $TOOLCHAIN --profile minimal && rustup default $TOOLCHAIN
+      - run: cargo build --locked --release -p lookit-app
+      - run: |
+          install -s target/release/lookit-app lookit
+          tar czf Lookit-linux-x64.tar.gz lookit
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: Lookit-linux-x64.tar.gz
+          if-no-files-found: error
+
   publish:
     if: github.ref_type == 'tag'
-    needs: [windows, macos]
+    needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -68,13 +89,14 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease="$PRERELEASE" --generate-notes --notes "$NOTES" Lookit-*.zip
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease="$PRERELEASE" --generate-notes --notes "$NOTES" Lookit-*
         env:
           PRERELEASE: ${{ contains(github.ref_name, '-') }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NOTES: |
-            Neither app is signed, so the system warns the first time.
+            The apps are not signed, so Windows and macOS warn the first time.
 
             - **Windows 10 2004 or newer:** unzip and run `lookit.exe`. If SmartScreen stops it, choose More info, then Run anyway.
             - **macOS 14 or newer, Apple silicon:** unzip and open `Lookit.app`. If macOS refuses, allow it in System Settings, Privacy & Security.
+            - **Linux, in an X11 session:** `tar xf Lookit-linux-x64.tar.gz` and run `./lookit`. It is a tray icon and hotkeys, without the preview. Wayland is not supported.
