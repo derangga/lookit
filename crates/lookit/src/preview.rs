@@ -14,10 +14,10 @@ use crate::obs::{ScreenshotRequest, ScreenshotResponse};
 use crate::resolve::Requests;
 use crate::session::Snapshot;
 
-const REST: Duration = Duration::from_millis(500);
-/// An ease is over in well under `BURST`, so a press shows as it happens.
-const FAST: Duration = Duration::from_millis(125);
-const BURST: Duration = Duration::from_secs(1);
+/// Between one frame and asking for the next, so a slow OBS is asked less often.
+const GAP: Duration = Duration::from_millis(33);
+/// Without a good frame for this long, the last one is stale.
+const STALE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Frame {
@@ -29,26 +29,15 @@ pub struct Frame {
     pub cut: u64,
 }
 
-/// What of the outside world the feed acts on.
-#[derive(PartialEq)]
-struct Seen {
-    /// The scene to picture, if one should be.
-    scene: Option<SceneName>,
-    zoom: f64,
-    visible: bool,
-}
-
-fn look(snapshots: &mut watch::Receiver<Snapshot>, visible: &mut watch::Receiver<bool>) -> Seen {
+/// The scene to picture, if one should be.
+fn look(
+    snapshots: &mut watch::Receiver<Snapshot>,
+    visible: &mut watch::Receiver<bool>,
+) -> Option<SceneName> {
     let visible = *visible.borrow_and_update();
     let snapshot = snapshots.borrow_and_update();
-    Seen {
-        scene: snapshot
-            .scene
-            .clone()
-            .filter(|_| visible && snapshot.connection.is_usable()),
-        zoom: snapshot.zoom,
-        visible,
-    }
+    let shown = visible && snapshot.connection.is_usable();
+    snapshot.scene.clone().filter(|_| shown)
 }
 
 fn publish(frames: &watch::Sender<Frame>, next: Frame) {
@@ -68,15 +57,14 @@ pub async fn feed(
     mut visible: watch::Receiver<bool>,
     frames: watch::Sender<Frame>,
 ) {
-    let mut seen = look(&mut snapshots, &mut visible);
-    let mut burst = Instant::now();
+    let mut scene = look(&mut snapshots, &mut visible);
     let mut last = None;
-    let mut failures = 0;
+    let mut good = Instant::now();
     let mut cut = 0;
     loop {
-        let scene = seen.scene.clone();
+        let pictured = scene.clone();
         let shot = async {
-            match &scene {
+            match &pictured {
                 Some(scene) => screenshot(&*obs, scene).await,
                 // Nothing to picture: only a change ends this.
                 None => std::future::pending().await,
@@ -94,31 +82,22 @@ pub async fn feed(
                 },
                 Ok(()) = visible.changed() => {}
                 jpeg = &mut shot, if next.is_none() => {
-                    match jpeg {
-                        Some(jpeg) => {
-                            last = Some(jpeg);
-                            failures = 0;
-                        }
-                        None => failures += 1,
+                    if jpeg.is_some() {
+                        last = jpeg;
+                        good = Instant::now();
                     }
                     let jpeg = last.clone();
-                    let stale = failures >= 2;
+                    let stale = good.elapsed() >= STALE;
                     publish(&frames, Frame { jpeg, stale, cut });
-                    let fast = Instant::now() < burst;
-                    next = Some(Instant::now() + if fast { FAST } else { REST });
+                    next = Some(Instant::now() + GAP);
                 }
                 () = sleep_until(next.unwrap_or_else(Instant::now)), if next.is_some() => break,
             }
             let now = look(&mut snapshots, &mut visible);
-            let woken = now.zoom != seen.zoom || (now.visible && !seen.visible);
-            let moved = now.scene != seen.scene;
-            seen = now;
-            if woken {
-                burst = Instant::now() + BURST;
-            }
-            if moved {
+            if now != scene {
+                scene = now;
                 last = None;
-                failures = 0;
+                good = Instant::now();
                 cut += 1;
                 publish(
                     &frames,
@@ -127,9 +106,6 @@ pub async fn feed(
                         ..Frame::default()
                     },
                 );
-                break;
-            }
-            if woken && next.is_some() {
                 break;
             }
         }
@@ -234,25 +210,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn two_frames_a_second_and_eight_just_after_a_change() {
+    async fn the_picture_keeps_up_and_a_slow_obs_is_asked_less_often() {
         let rig = Rig::new();
         run(&rig, async |hud| {
             wait(10).await;
             assert_eq!(hud.picture().as_deref(), Some(BROWSER));
-            wait(2000).await;
-            assert_eq!(shots(&rig), 5);
-            // Not about the picture, so not a reason to look.
-            hud.show(|s| s.discardable = true);
-            wait(1).await;
-            assert_eq!(shots(&rig), 5);
-
-            hud.show(|s| s.zoom = 2.0);
-            wait(1).await;
-            assert_eq!(shots(&rig), 6, "at once");
+            let taken = shots(&rig);
             wait(1000).await;
-            assert_eq!(shots(&rig), 14);
-            wait(2000).await;
-            assert_eq!(shots(&rig), 18);
+            assert!((25..=31).contains(&(shots(&rig) - taken)));
+
+            // Not about the picture, so not a reason to look.
+            let taken = shots(&rig);
+            for zoom in 1..=20 {
+                hud.show(|s| s.zoom = f64::from(zoom));
+                wait(1).await;
+            }
+            assert!(shots(&rig) - taken <= 1);
+
+            rig.state().shot_delay = Duration::from_millis(300);
+            wait(1000).await;
+            let taken = shots(&rig);
+            wait(1000).await;
+            assert!((2..=4).contains(&(shots(&rig) - taken)));
         })
         .await;
     }
@@ -270,8 +249,8 @@ mod tests {
             assert_eq!(shots(&rig), taken, "hidden");
 
             hud.visible.send_replace(true);
-            wait(1010).await;
-            assert_eq!(shots(&rig), taken + 9, "fast when shown again");
+            wait(1).await;
+            assert_eq!(shots(&rig), taken + 1, "at once when shown again");
 
             let lost = Connection::Disconnected(DisconnectReason::Refused);
             hud.show(|s| s.connection = lost);
@@ -296,7 +275,7 @@ mod tests {
             wait(10).await;
             rig.state().shot_delay = Duration::from_millis(300);
             // Into a shot of the browser, still on its way.
-            wait(600).await;
+            wait(100).await;
             hud.show(|s| s.scene = Some(SceneName(TERMINAL.into())));
             wait(1).await;
             assert!(hud.picture().is_none(), "the old one is taken down");
@@ -316,8 +295,8 @@ mod tests {
             wait(10).await;
             rig.state().fail = Some(ObsError::TimedOut);
             wait(500).await;
-            assert!(!hud.stale(), "one hiccup");
-            wait(500).await;
+            assert!(!hud.stale(), "a hiccup");
+            wait(600).await;
             assert!(hud.stale());
             assert_eq!(hud.picture().as_deref(), Some(BROWSER));
 
