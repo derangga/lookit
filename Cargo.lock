@@ -240,6 +240,9 @@ version = "0.1.0"
 dependencies = [
  "lookit",
  "lookit-core",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "rune",
  "tokio",
 ]
@@ -686,10 +689,16 @@ dependencies = [
  "procwatch",
  "rune-core",
  "rune-deflate",
+ "rune-jpeg",
  "rune-objc",
  "rune-vector",
  "rune-win32",
 ]
+
+[[package]]
+name = "rune-jpeg"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=da9b4341d95dfff533f4285511b92c9caa18160b#da9b4341d95dfff533f4285511b92c9caa18160b"
 
 [[package]]
 name = "rune-json"

@@ -2,7 +2,9 @@
 //! session owns everything else, on its own thread.
 
 mod hotkeys;
+mod hud;
 mod icon;
+mod mac;
 mod menu;
 
 use std::path::{Path, PathBuf};
@@ -11,8 +13,12 @@ use std::sync::Arc;
 use lookit::config::{self, ConfigWatcher};
 use lookit::journal::Journal;
 use lookit::obs::ObsClient;
+use lookit::preview::{self, Frame};
 use lookit::session::{self, Command, Parts, Snapshot, read_config};
-use rune::{App, AppHandle, AppSpec, ShortcutId, Tray, TrayEvent, TrayItem, TraySpec, el};
+use rune::{
+    App, AppHandle, AppSpec, OverlayHandle, Pixels, ShortcutId, Tray, TrayEvent, TrayItem,
+    TraySpec, el,
+};
 use tokio::sync::{mpsc, watch};
 
 #[derive(Default)]
@@ -58,7 +64,24 @@ fn main() {
     let file = dir.join("config.json");
     handle.update(move |state, _| show_tray(state, quitter, sender, file));
 
-    std::thread::spawn(move || run_session(&dir, handle, commands, command_rx));
+    // Makes it visible to a screenshot, for the verification script only.
+    let capturable = std::env::var("LOOKIT_HUD_CAPTURABLE").is_ok_and(|v| v == "1");
+    let (visible, visible_rx) = watch::channel(false);
+    let pixels = Pixels::new();
+    let window = hud::open(
+        &handle,
+        commands.clone(),
+        visible,
+        pixels.clone(),
+        capturable,
+    );
+    let hud = HudEnd {
+        window,
+        pixels,
+        visible: visible_rx,
+    };
+
+    std::thread::spawn(move || run_session(&dir, handle, commands, command_rx, hud));
     // On macOS this does not return: Rune ends the process.
     app.run();
 }
@@ -123,11 +146,18 @@ fn edit(config: PathBuf) {
     });
 }
 
+struct HudEnd {
+    window: OverlayHandle<hud::HudState>,
+    pixels: Pixels,
+    visible: watch::Receiver<bool>,
+}
+
 fn run_session(
     dir: &Path,
     handle: AppHandle<State>,
     commands: mpsc::UnboundedSender<Command>,
     command_rx: mpsc::UnboundedReceiver<Command>,
+    hud: HudEnd,
 ) {
     let _quit = QuitOnDrop(handle.clone());
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -144,8 +174,9 @@ fn run_session(
         let (config, warnings) =
             read_config(&config_path).unwrap_or_else(|refused| (Default::default(), vec![refused]));
         let (obs, events, connection) = ObsClient::start((&config.obs).into());
+        let obs = Arc::new(obs);
         let parts = Parts {
-            obs: Arc::new(obs),
+            obs: obs.clone(),
             events,
             connection,
             tracker: lookit::tracker::macos::MacTracker,
@@ -156,9 +187,18 @@ fn run_session(
             watcher,
         };
         let (snapshot_tx, mut snapshots) = watch::channel(Snapshot::default());
+        let (frame_tx, frames) = watch::channel(Frame::default());
+        let feed = preview::feed(obs, snapshots.clone(), hud.visible, frame_tx);
+        let window = hud.window.clone();
         let forward = async {
             while snapshots.changed().await.is_ok() {
                 let snapshot = snapshots.borrow_and_update().clone();
+                let drawn = snapshot.clone();
+                window.update(move |hud, tx| {
+                    // Rune would animate the change, on a HUD that resizes at once.
+                    tx.instant();
+                    hud.draw(drawn);
+                });
                 let (registrar, sender) = (handle.clone(), commands.clone());
                 handle.update_if(move |state, _| {
                     draw(state, snapshot, registrar, sender);
@@ -167,8 +207,13 @@ fn run_session(
                 });
             }
         };
-        // `forward` ends once the session drops its sender.
-        tokio::join!(session::run(parts, command_rx, snapshot_tx), forward);
+        // The rest end once the session drops its sender.
+        tokio::join!(
+            session::run(parts, command_rx, snapshot_tx),
+            feed,
+            forward,
+            hud::show_frames(frames, hud.pixels, hud.window),
+        );
     });
 }
 

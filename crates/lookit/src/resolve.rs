@@ -170,6 +170,10 @@ pub async fn resolve_target<T: Tracker>(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::Duration;
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
 
     use lookit_core::{CaptureRect, Pointer, SceneItemId, ScreenPoint, SourceSize, map_cursor};
     use serde_json::{Value, json};
@@ -206,6 +210,12 @@ pub(crate) mod tests {
         /// Fails every request.
         pub fail: Option<ObsError>,
         pub refuse_writes: bool,
+        /// Request types OBS answers with a refusal.
+        pub refused: Vec<&'static str>,
+        /// How long a screenshot takes to answer.
+        pub shot_delay: Duration,
+        /// Sent as every screenshot's data, in place of the scene's name.
+        pub shot: Option<String>,
         pub window: Option<CaptureRect>,
         pub cursor: ScreenPoint,
         samples: usize,
@@ -231,6 +241,9 @@ pub(crate) mod tests {
                 log: Vec::new(),
                 fail: None,
                 refuse_writes: false,
+                refused: Vec::new(),
+                shot_delay: Duration::ZERO,
+                shot: None,
                 window: CaptureRect::new(100.0, 60.0, 1496.0, 929.0, 2.0),
                 // Dead centre.
                 cursor: ScreenPoint { x: 848.0, y: 524.0 },
@@ -309,14 +322,46 @@ pub(crate) mod tests {
             body: impl Serialize,
         ) -> Result<D, ObsError> {
             let body = serde_json::to_value(body).unwrap();
+            let delay = self.state().shot_delay;
+            if request_type == "GetSourceScreenshot" {
+                self.state().log.push((request_type.into(), body.clone()));
+                tokio::time::sleep(delay).await;
+            }
             let mut state = self.state();
-            state.log.push((request_type.into(), body.clone()));
+            if request_type != "GetSourceScreenshot" {
+                state.log.push((request_type.into(), body.clone()));
+            }
             if let Some(error) = state.fail.clone() {
                 return Err(error);
+            }
+            if state.refused.contains(&request_type) {
+                return Err(ObsError::RequestFailed {
+                    code: 600,
+                    comment: None,
+                });
             }
             let scene = body["sceneName"].as_str().unwrap_or_default();
             let response = match request_type {
                 "GetCurrentProgramScene" => json!({"sceneName": state.program}),
+                "GetSceneList" => json!({
+                    "currentProgramSceneName": state.program,
+                    "scenes": [
+                        {"sceneName": TERMINAL, "sceneIndex": 0},
+                        {"sceneName": BROWSER, "sceneIndex": 1},
+                    ],
+                }),
+                "GetVideoSettings" => json!({"baseWidth": 2992, "baseHeight": 1858}),
+                "SetCurrentProgramScene" => {
+                    state.program = scene.into();
+                    Value::Null
+                }
+                "GetSourceScreenshot" => {
+                    let name = body["sourceName"].as_str().unwrap();
+                    let data = state.shot.clone().unwrap_or_else(|| {
+                        format!("data:image/jpg;base64,{}", STANDARD.encode(name))
+                    });
+                    json!({ "imageData": data })
+                }
                 "GetSceneItemList" => json!({"sceneItems": state.items[scene]}),
                 "GetInputSettings" => {
                     json!({"inputKind": "screen_capture", "inputSettings": state.settings})

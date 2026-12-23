@@ -9,5 +9,11 @@ publish.workspace = true
 lookit = { path = "../lookit" }
 lookit-core = { path = "../lookit-core" }
 # No releases to pin, so one commit (ADR 0003). Only this crate may use it.
-rune = { git = "https://github.com/anomalyco/rune", rev = "da9b4341d95dfff533f4285511b92c9caa18160b", default-features = false, features = ["desktop-shell", "metal-backend"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "da9b4341d95dfff533f4285511b92c9caa18160b", default-features = false, features = ["desktop-shell", "metal-backend", "jpeg"] }
 tokio = { version = "1.55.0", features = ["rt", "macros", "sync", "time", "net"] }
+
+# Already linked by `lookit` and Rune: the pointer, the screens and two window settings.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"

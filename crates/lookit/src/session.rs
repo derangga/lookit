@@ -7,13 +7,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lookit_core::{Direction, InputName, SceneName, next_stop};
+use serde::de::IgnoredAny;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval};
 
-use crate::config::{self, Config, ConfigLoad, ConfigWarning, ConfigWatcher, Keys, changes};
+use crate::config::{self, Config, ConfigLoad, ConfigWarning, ConfigWatcher, Hud, Keys, changes};
 use crate::held::{DirtyScope, Obs};
 use crate::journal::Journal;
-use crate::obs::{Connection, DisconnectReason, ObsEvent};
+use crate::obs::{
+    Connection, DisconnectReason, NoBody, ObsEvent, SceneListResponse, SceneRequest,
+    VideoSettingsResponse,
+};
 use crate::resolve::{Requests, Resolved, UnresolvedReason, program_scene, resolve_target};
 use crate::tick::TickLoop;
 use crate::tracker::Tracker;
@@ -21,11 +25,16 @@ use crate::tracker::Tracker;
 /// 30Hz, because the canvas is 30fps.
 const TICK: Duration = Duration::from_millis(33);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     ZoomIn,
     ZoomOut,
     Reset,
+    /// A stop picked in the HUD.
+    ZoomTo(f64),
+    SwitchScene(SceneName),
+    /// Where the HUD was dropped.
+    MoveHud(Hud),
     /// Which capture to zoom in the current scene, when it has several.
     Choose(InputName),
     ReloadConfig,
@@ -48,6 +57,13 @@ pub struct Snapshot {
     pub keys: Keys,
     /// Whether [`Command::DiscardSavedLayout`] would be obeyed.
     pub discardable: bool,
+    pub stops: Vec<f64>,
+    pub hud: Hud,
+    /// As OBS shows them, top first. Empty while disconnected.
+    pub scenes: Vec<SceneName>,
+    /// The program scene.
+    pub scene: Option<SceneName>,
+    pub canvas: Option<(u32, u32)>,
 }
 
 impl Default for Snapshot {
@@ -59,6 +75,11 @@ impl Default for Snapshot {
             warnings: Vec::new(),
             keys: Keys::default(),
             discardable: false,
+            stops: Vec::new(),
+            hud: Hud::default(),
+            scenes: Vec::new(),
+            scene: None,
+            canvas: None,
         }
     }
 }
@@ -173,6 +194,9 @@ pub async fn run<O: Obs + Requests, T: Tracker>(
                 session.snapshot.connection = state;
                 if identified {
                     session.identified().await;
+                } else {
+                    session.snapshot.scenes.clear();
+                    session.snapshot.scene = None;
                 }
             }
             () = watcher.changed() => session.reload().await,
@@ -180,14 +204,18 @@ pub async fn run<O: Obs + Requests, T: Tracker>(
                 Some(Command::ZoomIn) => session.zoom(Some(Direction::In)).await,
                 Some(Command::ZoomOut) => session.zoom(Some(Direction::Out)).await,
                 Some(Command::Reset) => session.zoom(None).await,
+                Some(Command::ZoomTo(stop)) => session.pick(stop).await,
+                Some(Command::SwitchScene(scene)) => session.switch_scene(scene).await,
+                Some(Command::MoveHud(hud)) => session.move_hud(hud),
                 Some(Command::Choose(input)) => session.choose(input).await,
                 Some(Command::ReloadConfig) => session.reload().await,
                 Some(Command::DiscardSavedLayout) => session.discard().await,
                 Some(Command::Quit) | None => break,
             },
             Some(event) = events.recv() => {
-                if let ObsEvent::SceneChanged(scene) = event {
-                    session.scene_changed(scene).await;
+                match event {
+                    ObsEvent::SceneChanged(scene) => session.scene_changed(scene).await,
+                    ObsEvent::SceneListChanged => session.read_scenes().await,
                 }
             }
             _ = session.ticks.tick(), if session.zooming.is_some() => session.tick().await,
@@ -212,7 +240,26 @@ impl<O: Obs + Requests, T: Tracker> Session<O, T> {
             Ok(()) if self.zooming.is_none() => self.restored(),
             Ok(()) => {}
         }
+        self.read_canvas().await;
+        self.read_scenes().await;
         self.reconcile().await;
+    }
+
+    async fn read_canvas(&mut self) {
+        let video: Option<VideoSettingsResponse> =
+            self.obs.call("GetVideoSettings", NoBody {}).await.ok();
+        let side = |n: i64| u32::try_from(n).ok().filter(|n| *n > 0);
+        self.snapshot.canvas =
+            video.and_then(|v| Some((side(v.base_width)?, side(v.base_height)?)));
+    }
+
+    async fn read_scenes(&mut self) {
+        let list: Option<SceneListResponse> = self.obs.call("GetSceneList", NoBody {}).await.ok();
+        self.snapshot.scenes = list
+            .as_ref()
+            .map(SceneListResponse::names)
+            .unwrap_or_default();
+        self.snapshot.scene = list.and_then(|list| list.current());
     }
 
     /// Resolve, giving a held item back first if it is no longer the Target.
@@ -252,6 +299,18 @@ impl<O: Obs + Requests, T: Tracker> Session<O, T> {
         let next = direction.map_or(resting, |direction| {
             next_stop(&self.config.stops, current, direction)
         });
+        self.zoom_to(next).await;
+    }
+
+    async fn pick(&mut self, stop: f64) {
+        let last = self.config.stops.last().copied().unwrap_or(1.0);
+        if stop.is_finite() {
+            self.zoom_to(stop.clamp(self.resting(), last)).await;
+        }
+    }
+
+    async fn zoom_to(&mut self, next: f64) {
+        let resting = self.resting();
         if let Some((tick, _)) = &mut self.zooming {
             // Held: what OBS reports now is cropped by us, so nothing is re-read.
             tick.aim(next, Instant::now());
@@ -313,10 +372,49 @@ impl<O: Obs + Requests, T: Tracker> Session<O, T> {
                 .pristine()
                 .is_some_and(|held| held.scene == scene)
         {
+            // A zoom can take the new scene's item before this arrives.
+            self.snapshot.scene = Some(scene);
             return;
         }
         self.release().await;
+        self.read_scenes().await;
         let _ = self.resolve().await;
+    }
+
+    /// Nothing is released here: OBS answers with `SceneChanged`, which does.
+    async fn switch_scene(&mut self, scene: SceneName) {
+        let request = SceneRequest::new(&scene);
+        let switched: Result<IgnoredAny, _> =
+            self.obs.call("SetCurrentProgramScene", request).await;
+        match switched {
+            Ok(_) => self.unwarn("scene"),
+            Err(error) => self.warn("scene", DisconnectReason::from(error).message()),
+        }
+    }
+
+    /// Only `hud` changes on disk, so the file is read afresh: it may hold an
+    /// edit not reloaded yet. The watcher's reload of this write is a no-op.
+    fn move_hud(&mut self, hud: Hud) {
+        if [hud.x, hud.y].iter().flatten().any(|v| !v.is_finite()) {
+            return;
+        }
+        self.config.hud = hud;
+        let saved = match read_config(&self.config_path) {
+            Ok((mut file, warnings)) if warnings.is_empty() => {
+                file.hud = hud;
+                config::save(&self.config_path, &file)
+            }
+            // Saving would write the clamped values over what the user typed.
+            Ok((_, mut warnings)) => Err(warnings.remove(0)),
+            Err(refused) => Err(refused),
+        };
+        match saved {
+            Ok(()) => self.unwarn("hud"),
+            Err(why) => self.warn(
+                "hud",
+                format!("position not saved: {}: {}", why.key, why.detail),
+            ),
+        }
     }
 
     /// A refused file leaves the last good config in force.
@@ -426,6 +524,8 @@ impl<O: Obs + Requests, T: Tracker> Session<O, T> {
         view.warnings.extend_from_slice(&self.config_warnings);
         view.keys = self.config.keys.clone();
         view.discardable = self.discardable();
+        view.stops = self.config.stops.clone();
+        view.hud = self.config.hud;
         view
     }
 
@@ -452,6 +552,7 @@ mod tests {
     use crate::journal::Pristine;
     use crate::journal::tests::TempDir;
     use crate::obs::{ObsError, Transform};
+    use crate::preview::{self, Frame};
     use crate::resolve::tests::{BROWSER, Rig, TERMINAL, pristine};
 
     struct Ui {
@@ -1055,7 +1156,8 @@ mod tests {
             assert_eq!(log[0].0, "SetSceneItemTransform");
             assert_eq!(log[0].1["sceneName"], BROWSER);
             assert_eq!(rig.writes()[0].2, pristine());
-            assert_eq!(log[1].0, "GetCurrentProgramScene");
+            assert_eq!(log[1].0, "GetSceneList");
+            assert_eq!(log[2].0, "GetCurrentProgramScene");
             assert_eq!(ui.snapshot().target, zoom_of("terminal"));
             assert_eq!(ui.snapshot().zoom, 1.0);
             assert!(!dir.path().exists());
@@ -1389,6 +1491,194 @@ mod tests {
             assert_eq!(rig.transform(BROWSER), pristine());
             assert!(!dir.path().exists());
         }
+    }
+
+    fn scene(name: &str) -> SceneName {
+        SceneName(name.into())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_snapshot_offers_what_the_hud_draws() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-hud-view"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            wait(5).await;
+            let shown = ui.snapshot();
+            assert_eq!(shown.stops, [1.0, 2.0, 3.0]);
+            assert_eq!(shown.scenes, [scene(BROWSER), scene(TERMINAL)]);
+            assert_eq!(shown.scene, Some(scene(BROWSER)));
+            assert_eq!(shown.canvas, Some((2992, 1858)));
+
+            let lost = Connection::Disconnected(DisconnectReason::Refused);
+            ui.connection.send_replace(lost);
+            wait(5).await;
+            assert_eq!(ui.snapshot().scenes, []);
+            assert_eq!(ui.snapshot().scene, None);
+
+            rig.state().refused = vec!["GetSceneList", "GetVideoSettings"];
+            ui.connection.send_replace(Connection::Identified);
+            wait(5).await;
+            assert_eq!(ui.snapshot().scenes, []);
+            assert_eq!(ui.snapshot().scene, None);
+            assert_eq!(ui.snapshot().canvas, None);
+            assert_eq!(ui.snapshot().target, zoom_of("chrome"));
+
+            rig.state().refused.clear();
+            ui.events.send(ObsEvent::SceneListChanged).unwrap();
+            wait(5).await;
+            assert_eq!(ui.snapshot().scene, Some(scene(BROWSER)));
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_picked_stop_is_gone_to_and_kept_in_range() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-pick"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            ui.send(Command::ZoomTo(3.0)).await;
+            assert_eq!(ui.snapshot().zoom, 3.0, "straight there");
+            wait(400).await;
+            assert!((level(&rig.transform(BROWSER)) - 3.0).abs() < 0.01);
+            for ignored in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                ui.send(Command::ZoomTo(ignored)).await;
+                assert_eq!(ui.snapshot().zoom, 3.0);
+            }
+            ui.send(Command::ZoomTo(0.0)).await;
+            assert_eq!(ui.snapshot().zoom, 1.0);
+            wait(400).await;
+            assert_eq!(rig.transform(BROWSER), pristine());
+            assert!(!dir.path().exists());
+            ui.send(Command::ZoomTo(99.0)).await;
+            assert_eq!(ui.snapshot().zoom, 3.0);
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_scene_picked_in_the_hud_is_released_by_obs_answering() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-pick-scene"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            ui.send(Command::ZoomIn).await;
+            wait(400).await;
+            rig.state().log.clear();
+            ui.send(Command::SwitchScene(scene(TERMINAL))).await;
+            let asked: Vec<_> = rig.state().log.iter().map(|e| e.0.clone()).collect();
+            assert_eq!(asked, ["SetCurrentProgramScene"], "nothing else yet");
+            assert_eq!(ui.snapshot().zoom, 2.0);
+            assert!(dir.path().exists());
+
+            ui.switch(&rig, TERMINAL).await;
+            assert_eq!(rig.transform(BROWSER), pristine());
+            assert_eq!(ui.snapshot().scene, Some(scene(TERMINAL)));
+            assert!(!dir.path().exists());
+
+            rig.state().refused = vec!["SetCurrentProgramScene"];
+            ui.send(Command::SwitchScene(scene(BROWSER))).await;
+            assert_eq!(warned(&ui.snapshot()), ["scene"]);
+            rig.state().refused.clear();
+            ui.send(Command::SwitchScene(scene(BROWSER))).await;
+            assert_eq!(warned(&ui.snapshot()), [""; 0]);
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_zoom_that_beats_the_scene_event_still_names_the_scene() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-beaten"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            wait(5).await;
+            rig.state().program = TERMINAL.into();
+            ui.send(Command::ZoomIn).await;
+            ui.switch(&rig, TERMINAL).await;
+            assert_eq!(ui.snapshot().scene, Some(scene(TERMINAL)));
+            assert_eq!(ui.snapshot().zoom, 2.0);
+            drop(ui);
+        });
+    }
+
+    fn dropped_at(x: f64, y: f64) -> Hud {
+        Hud {
+            x: Some(x),
+            y: Some(y),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn moving_the_hud_changes_only_its_place_and_disturbs_nothing() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-hud-move"));
+        config::save(&config_path(&dir), &config()).unwrap();
+        let (running, mut ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            ui.send(Command::ZoomIn).await;
+            wait(1100).await;
+            // Edited, and not noticed yet.
+            let mut edited = config();
+            edited.ease_ms = 200;
+            config::save(&config_path(&dir), &edited).unwrap();
+            ui.send(Command::MoveHud(dropped_at(10.0, -20.0))).await;
+            edited.hud = dropped_at(10.0, -20.0);
+            assert_eq!(read_config(&config_path(&dir)).unwrap().0, edited);
+            assert_eq!(ui.snapshot().hud, edited.hud);
+
+            wait(1100).await;
+            rig.state().log.clear();
+            ui.snapshots.borrow_and_update();
+            ui.send(Command::MoveHud(dropped_at(10.0, -20.0))).await;
+            wait(1100).await;
+            assert!(!ui.snapshots.has_changed().unwrap());
+            assert!(rig.state().log.is_empty(), "no reconnect, no write");
+            assert_eq!(ui.snapshot().zoom, 2.0);
+
+            for bad in [dropped_at(f64::NAN, 1.0), dropped_at(1.0, f64::INFINITY)] {
+                ui.send(Command::MoveHud(bad)).await;
+                assert_eq!(read_config(&config_path(&dir)).unwrap().0, edited);
+                assert_eq!(ui.snapshot().hud, edited.hud);
+            }
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn moving_the_hud_never_overwrites_a_file_it_cannot_keep_whole() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-hud-refused"));
+        let (running, ui) = session(&rig, &dir);
+        tokio::join!(running, async {
+            for text in ["{ not json", r#"{"easeMs": 99999}"#] {
+                fs::write(config_path(&dir), text).unwrap();
+                ui.send(Command::MoveHud(dropped_at(1.0, 2.0))).await;
+                assert_eq!(fs::read_to_string(config_path(&dir)).unwrap(), text);
+                assert!(warned(&ui.snapshot()).contains(&"hud"));
+                assert_eq!(ui.snapshot().hud, dropped_at(1.0, 2.0));
+            }
+            config::save(&config_path(&dir), &config()).unwrap();
+            ui.send(Command::MoveHud(dropped_at(3.0, 4.0))).await;
+            assert!(!warned(&ui.snapshot()).contains(&"hud"));
+            drop(ui);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_screenshot_holds_back_nothing() {
+        let (rig, dir) = (Rig::new(), TempDir::new("session-hanging-shot"));
+        rig.state().shot_delay = Duration::from_secs(3600);
+        let (running, ui) = session(&rig, &dir);
+        let (_visible, visible_rx) = watch::channel(true);
+        let (frames, _) = watch::channel(Frame::default());
+        let feed = preview::feed(rig.clone(), ui.snapshots.clone(), visible_rx, frames);
+        tokio::join!(running, feed, async {
+            ui.send(Command::ZoomIn).await;
+            wait(400).await;
+            assert!(rig.state().log.iter().any(|e| e.0 == "GetSourceScreenshot"));
+            assert!((level(&rig.transform(BROWSER)) - 2.0).abs() < 0.01);
+            ui.send(Command::Reset).await;
+            wait(400).await;
+            assert_eq!(rig.transform(BROWSER), pristine());
+            // The feed ends with the session, mid-request.
+            drop(ui);
+        });
     }
 
     #[tokio::test(start_paused = true)]

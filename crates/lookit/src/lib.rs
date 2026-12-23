@@ -6,6 +6,7 @@ pub mod config;
 pub mod held;
 pub mod journal;
 pub mod obs;
+pub mod preview;
 pub mod resolve;
 pub mod session;
 pub mod tick;
