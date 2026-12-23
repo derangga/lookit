@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+          # The app has no Linux shell yet.
+          - os: ubuntu-latest
+            packages: -p lookit -p lookit-core
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: nix develop -c bash -e {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: DeterminateSystems/determinate-nix-action@v3
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cmd-format: nix develop -c {0}
+          cache-on-failure: true
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets ${{ matrix.packages }} -- -D warnings
+      - run: cargo test --locked ${{ matrix.packages }}
+
+  # Nix does not run on Windows, so this version is kept equal to flake.lock's.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      TOOLCHAIN: 1.99.1
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $env:TOOLCHAIN --profile minimal -c clippy; rustup default $env:TOOLCHAIN
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Tests that need a desktop
+        run: cargo test --locked -- --ignored live_ --nocapture --test-threads 1
+      - run: cargo build --locked --release -p lookit-app; copy target/release/lookit-app.exe lookit.exe
+      - name: The HUD is not in a capture
+        run: ./scripts/verify-hud-not-captured.ps1 ./lookit.exe shots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hud-shots
+          path: shots
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lookit-windows
+          path: lookit.exe

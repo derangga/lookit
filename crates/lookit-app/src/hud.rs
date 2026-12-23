@@ -17,9 +17,7 @@ use rune::{
 use tokio::sync::{mpsc, watch};
 
 use crate::State;
-use crate::mac::{self, Rect, Screens};
-
-const OBS: &str = "com.obsproject.obs-studio";
+use crate::native;
 
 const PREVIEW_WIDTH: f32 = 280.0;
 const CHIP: f32 = 32.0;
@@ -35,6 +33,21 @@ const SPACE: f32 = 4.0;
 /// is quicker: by then the user is done with the preview.
 const OPEN_MOTION: Spring = Spring::new(0.28, 0.0);
 const CLOSE_MOTION: Spring = Spring::new(0.22, 0.0);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Default)]
+pub struct Screens {
+    /// Each display's work area, the primary's first.
+    pub work: Vec<Rect>,
+    pub primary_height: f64,
+}
 
 /// What the preview box holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -179,10 +192,10 @@ impl HudState {
             let at = self.snapshot.hud;
             self.saved = at.x.zip(at.y);
             self.placed = true;
-            self.settle(&mac::screens());
+            self.settle(&native::screens());
             self.show_if_ready();
         } else if resized {
-            self.place(&mac::screens());
+            self.place(&native::screens());
         }
     }
 
@@ -201,7 +214,7 @@ impl HudState {
         self.toggles += 1;
         if self.expanded {
             self.visible.send_replace(self.shown());
-            self.place(&mac::screens());
+            self.place(&native::screens());
         }
         if let Some(window) = self.window.get() {
             follow(window.clone(), self.toggles, self.motion());
@@ -222,7 +235,7 @@ impl HudState {
         if toggle == self.toggles && self.closing {
             self.closing = false;
             self.visible.send_replace(false);
-            self.place(&mac::screens());
+            self.place(&native::screens());
         }
     }
 
@@ -250,7 +263,7 @@ impl HudState {
         };
         if to != self.origin {
             self.origin = to;
-            self.place(&mac::screens());
+            self.place(&native::screens());
         }
         if phase == Phase::Up {
             self.drag = None;
@@ -357,7 +370,7 @@ fn follow(window: OverlayHandle<HudState>, toggle: u32, motion: Spring) {
         while Instant::now() < end {
             std::thread::sleep(Duration::from_millis(16));
             window.update_if(|hud: &mut HudState, _| {
-                hud.number.inspect(|number| mac::redraw_shadow(*number));
+                hud.number.inspect(|number| native::redraw_shadow(*number));
                 false
             });
         }
@@ -370,11 +383,7 @@ fn follow(window: OverlayHandle<HudState>, toggle: u32, motion: Spring) {
 
 fn open_obs() {
     std::thread::spawn(|| {
-        // Waited for, so no zombie is left behind.
-        let status = std::process::Command::new("open")
-            .args(["-b", OBS])
-            .status();
-        if let Err(error) = status {
+        if let Err(error) = native::open_obs() {
             eprintln!("lookit: could not open OBS: {error}");
         }
     });
@@ -442,8 +451,12 @@ fn view(hud: &HudState, cx: &mut Cx<HudState>) -> El {
         .clip_rounded(12.0)
         .system_material_with(SystemMaterial::Popover, material)
         .on_drag(|hud: &mut HudState, drag: &mut Drag, _: &mut Tx| {
-            hud.dragged(drag.phase, drag.cancelled(), mac::pointer());
+            hud.dragged(drag.phase, drag.cancelled(), native::pointer());
         });
+    if cfg!(windows) {
+        // There the material is a build option of Rune's, and draws nothing.
+        body = body.fill(oklcha(if dark { 0.27 } else { 0.95 }, 0.0, 0.0, 1.0));
+    }
     if hud.expanded || hud.closing {
         // It stays where it is and the top edge moves over it, while it shrinks a
         // little toward the row that brings it back.
@@ -591,9 +604,7 @@ pub fn open(
     let slot = Arc::new(OnceLock::new());
     let shared = slot.clone();
     let window = app.overlay(move || {
-        if !capturable {
-            mac::hide_popups_from_capture();
-        }
+        let popups_hidden = capturable || native::hide_popups_from_capture();
         let options = OverlayOptions {
             exclude_from_capture: !capturable,
             // A click never focuses or activates.
@@ -605,18 +616,19 @@ pub fn open(
             ..OverlayOptions::default()
         };
         let mut hud = HudState::new(commands, visible, pixels);
-        hud.obs_installed = mac::installed(OBS);
+        hud.obs_installed = native::obs_installed();
         hud.window = shared.clone();
         let spec = OverlaySpec::new("Lookit HUD", hud.size(), view)
             .interactive(true)
             .options(options)
-            .on_displays(|hud: &mut HudState, _, _, _| hud.displays_changed(&mac::screens()))
+            .on_displays(|hud: &mut HudState, _, _, _| hud.displays_changed(&native::screens()))
             .on_created(move |created| {
                 if let Some(number) = created.window_number {
-                    mac::dress(number);
+                    native::dress(number);
                 }
                 let exclusion = created.capabilities.capture_exclusion;
-                let allowed = capturable || exclusion == OverlaySupport::Requested;
+                let allowed =
+                    capturable || (popups_hidden && exclusion == OverlaySupport::Requested);
                 if !allowed {
                     eprintln!(
                         "lookit: no HUD, it could appear in the capture ({exclusion:?}). \

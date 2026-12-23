@@ -1,11 +1,17 @@
 //! The menubar app. Rune's thread only draws Snapshots and sends Commands; the
 //! session owns everything else, on its own thread.
 
+// Without this a release build opens a console window on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod hotkeys;
 mod hud;
 mod icon;
-mod mac;
 mod menu;
+/// What the HUD needs of the platform.
+#[cfg_attr(target_os = "macos", path = "mac.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
+mod native;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,7 +46,7 @@ impl Drop for QuitOnDrop {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn main() {
     let Some(dir) = config::default_dir() else {
         eprintln!("lookit: no home directory");
@@ -86,9 +92,9 @@ fn main() {
     app.run();
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn main() {
-    eprintln!("only macOS has a tracker so far");
+    eprintln!("only macOS and Windows have a tracker so far");
 }
 
 fn show_tray(
@@ -139,8 +145,7 @@ fn show_tray(
 
 fn edit(config: PathBuf) {
     std::thread::spawn(move || {
-        // Waited for, so no zombie is left behind.
-        if let Err(error) = std::process::Command::new("open").arg(config).status() {
+        if let Err(error) = native::edit(config) {
             eprintln!("lookit: could not open the config: {error}");
         }
     });
@@ -179,7 +184,7 @@ fn run_session(
             obs: obs.clone(),
             events,
             connection,
-            tracker: lookit::tracker::macos::MacTracker,
+            tracker: lookit::tracker::NativeTracker,
             journal: Journal::new(dir.join("restore.json")),
             config,
             warnings,
