@@ -44,7 +44,9 @@ There is one thing worth calling out because it surprises people: **Lookit needs
 
 ### Installing and first run
 
-Build the app as described further down, then open `Lookit.app`. It appears as a magnifying glass in the menubar with no Dock icon, because it is a background app.
+Download the app for macOS or Windows from the [releases page](https://github.com/derangga/lookit/releases), or build it as described further down. The downloads are not signed, so the system warns the first time.
+
+On macOS, open `Lookit.app`. It appears as a magnifying glass in the menubar with no Dock icon, because it is a background app.
 
 On the first run Lookit writes a complete settings file to `~/.config/lookit/config.json` with every option filled in with its default value. The file is written complete on purpose, so that you can discover every setting by reading it rather than by reading documentation. It looks like this:
 
