@@ -128,6 +128,12 @@ impl InputKind {
                 | "window_capture"
                 | "monitor_capture"
                 | "game_capture"
+                | "xshm_input"
+                | "xshm_input_v2"
+                | "xcomposite_input"
+                | "pipewire-screen-capture-source"
+                | "pipewire-desktop-capture-source"
+                | "pipewire-window-capture-source"
         )
     }
 }

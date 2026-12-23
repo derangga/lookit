@@ -1,7 +1,5 @@
 //! The session without a UI. It reframes a real scene item in OBS.
 
-#![cfg_attr(not(any(target_os = "macos", windows)), allow(unused))]
-
 use std::io::{self, BufRead as _};
 use std::sync::Arc;
 
@@ -14,7 +12,6 @@ use tokio::sync::{mpsc, watch};
 
 const HELP: &str = "+ zoom in, - zoom out, 0 reset, c <name> chooses a capture, q quits";
 
-#[cfg(any(target_os = "macos", windows))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = config::default_dir().ok_or("no home directory")?;
     let (commands, command_rx) = mpsc::unbounded_channel();
@@ -59,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             obs: Arc::new(obs),
             events,
             connection,
-            tracker: lookit::tracker::NativeTracker,
+            tracker: lookit::tracker::native(),
             journal: Journal::new(dir.join("restore.json")),
             config,
             warnings,
@@ -82,9 +79,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::join!(session::run(parts, command_rx, snapshot_tx), print);
     });
     Ok(())
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn main() {
-    eprintln!("only macOS and Windows have a tracker so far");
 }

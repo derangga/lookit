@@ -115,7 +115,7 @@ fn find(source: &CaptureSource) -> Option<WinBound> {
                     })
                 })
         }
-        CaptureSource::MacWindow(_) | CaptureSource::MacDisplay(_) => None,
+        _ => None,
     }
 }
 

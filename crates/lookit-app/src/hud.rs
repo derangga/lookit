@@ -5,7 +5,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use lookit::config;
-use lookit::preview::Frame;
+use lookit::obs::ObsClient;
+use lookit::preview::{self, Frame};
 use lookit::session::{Command, Snapshot, status};
 use lookit_core::SceneName;
 use rune::{
@@ -593,8 +594,46 @@ fn controls(hud: &HudState, dark: bool, status: Option<String>) -> El {
         .child(zoom)
 }
 
+/// What the session's thread holds of the HUD.
+pub struct HudEnd {
+    window: OverlayHandle<HudState>,
+    pixels: Pixels,
+    visible: watch::Receiver<bool>,
+}
+
+pub fn start(app: &AppHandle<State>, commands: mpsc::UnboundedSender<Command>) -> HudEnd {
+    // Makes it visible to a screenshot, for the verification script only.
+    let capturable = std::env::var("LOOKIT_HUD_CAPTURABLE").is_ok_and(|v| v == "1");
+    let (visible, visible_rx) = watch::channel(false);
+    let pixels = Pixels::new();
+    HudEnd {
+        window: open(app, commands, visible, pixels.clone(), capturable),
+        pixels,
+        visible: visible_rx,
+    }
+}
+
+impl HudEnd {
+    pub fn draw(&self, snapshot: Snapshot) {
+        self.window.update(move |hud, tx| {
+            // Rune would animate the change, on a HUD that resizes at once.
+            tx.instant();
+            hud.draw(snapshot);
+        });
+    }
+
+    /// Ends once the session drops its sender.
+    pub async fn show_previews(&self, obs: Arc<ObsClient>, snapshots: watch::Receiver<Snapshot>) {
+        let (frame_tx, frames) = watch::channel(Frame::default());
+        tokio::join!(
+            preview::feed(obs, snapshots, self.visible.clone(), frame_tx),
+            show_frames(frames, self.pixels.clone(), self.window.clone()),
+        );
+    }
+}
+
 /// Created hidden. `capturable` is for the verification script only.
-pub fn open(
+fn open(
     app: &AppHandle<State>,
     commands: mpsc::UnboundedSender<Command>,
     visible: watch::Sender<bool>,
@@ -653,7 +692,7 @@ pub fn open(
 
 /// Decodes off the main thread, into the one image the HUD draws. Ends once the
 /// feed drops its sender.
-pub async fn show_frames(
+async fn show_frames(
     mut frames: watch::Receiver<Frame>,
     pixels: Pixels,
     window: OverlayHandle<HudState>,

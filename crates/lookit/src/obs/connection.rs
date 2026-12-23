@@ -529,12 +529,8 @@ fn obs_is_running() -> bool {
 #[cfg(windows)]
 use crate::tracker::windows::obs_is_running;
 
-#[cfg(not(any(target_os = "macos", windows)))]
-fn obs_is_running() -> bool {
-    // shortcut: a disabled server reads as OBS not running, detect the process
-    // when that platform gets a tracker.
-    false
-}
+#[cfg(target_os = "linux")]
+use crate::tracker::x11::obs_is_running;
 
 #[cfg(test)]
 mod tests {

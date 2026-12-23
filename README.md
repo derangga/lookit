@@ -44,7 +44,9 @@ There is one thing worth calling out because it surprises people: **Lookit needs
 
 ### Installing and first run
 
-Download the app for macOS or Windows from the [releases page](https://github.com/derangga/lookit/releases), or build it as described further down. The downloads are not signed, so the system warns the first time.
+Download the app for macOS, Windows or Linux from the [releases page](https://github.com/derangga/lookit/releases), or build it as described further down. The downloads are not signed, so the system warns the first time.
+
+On Linux, Lookit needs an X11 session, because Wayland does not tell an app where the cursor is. It is a tray icon and the hotkeys, without the HUD, because Linux has no way to keep a window out of a recording. In OBS, use Window Capture (Xcomposite) or Screen Capture (XSHM).
 
 On macOS, open `Lookit.app`. It appears as a magnifying glass in the menubar with no Dock icon, because it is a background app.
 
